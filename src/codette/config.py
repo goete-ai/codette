@@ -1,0 +1,237 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .common import CodetteError
+
+try:
+    import tomllib
+except ModuleNotFoundError as exc:  # pragma: no cover
+    raise SystemExit("Python 3.11+ is required (tomllib missing).") from exc
+
+
+@dataclass
+class CodexConfig:
+    binary: str
+    model: str | None
+    model_reasoning_effort: str | None
+    mock_responses_file: Path | None
+    mock_log_file: Path | None
+    mock_strict: bool
+    extra_args: list[str]
+    skip_git_repo_check: bool
+    ephemeral: bool
+    dangerously_bypass_approvals_and_sandbox: bool
+    initial_session_id: str | None
+    resume_last_session: bool
+    sticky_session: bool
+    output_mode: str
+
+
+@dataclass
+class BehaviorConfig:
+    max_keep_going: int
+    yes_values: set[str]
+    no_values: set[str]
+    none_values: set[str]
+    stop_on_task_error: bool
+    wip_commit_every_n_turns: int
+
+
+@dataclass
+class PromptConfig:
+    derive_task_id: str
+    initial: str
+    is_done: str
+    keep_going: str
+    move_to_done: str
+    commit: str
+    wip_commit: str
+    requires_tests: str = (
+        "TODO item {task_id} includes optional testing guidance.\n"
+        "Task text:\n"
+        "{task_text}\n\n"
+        "Should this task require tests?\n\n"
+        "Reply with exactly one character:\n"
+        "y if tests are required\n"
+        "n if tests are not required\n"
+        "No other text."
+    )
+    initial_no_tests: str = (
+        "TODO item {task_id}: Fully, completely, expansively, and exhaustively complete the step in TODO.md. "
+        "Go beyond the letter to the spirit of the task. "
+        "Do not add or run tests unless that is strictly necessary to fix a discovered bug or prevent regression."
+    )
+
+
+@dataclass
+class AppConfig:
+    codex: CodexConfig
+    behavior: BehaviorConfig
+    prompts: PromptConfig
+    checkpoint: CheckpointConfig
+    event_log: EventLogConfig
+    ui: UiConfig
+
+
+@dataclass
+class CheckpointConfig:
+    enabled: bool
+    file: Path | None
+
+
+@dataclass
+class EventLogConfig:
+    enabled: bool
+    file: Path | None
+
+
+@dataclass
+class UiConfig:
+    color: str
+    transcript_enabled: bool
+    transcript_file: Path | None
+    fold_tool_output: bool
+    tool_output_head_lines: int
+    tool_output_tail_lines: int
+
+
+def _resolve_optional_path(config_dir: Path, value: Any) -> Path | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    candidate = Path(text)
+    if not candidate.is_absolute():
+        candidate = (config_dir / candidate).resolve()
+    return candidate
+
+
+def load_config(path: Path) -> AppConfig:
+    if not path.exists():
+        raise CodetteError(f"Config not found: {path}")
+
+    raw = tomllib.loads(path.read_text())
+
+    config_dir = path.resolve().parent
+    codex_raw = raw.get("codex", {})
+    prompts_raw = raw.get("prompts", {})
+    behavior_raw = raw.get("behavior", {})
+    checkpoint_raw = raw.get("checkpoint", {})
+    event_log_raw = raw.get("event_log", {})
+    ui_raw = raw.get("ui", {})
+
+    required_prompt_fields = [
+        "derive_task_id",
+        "initial",
+        "is_done",
+        "keep_going",
+        "move_to_done",
+        "commit",
+    ]
+    missing_prompts = [field for field in required_prompt_fields if field not in prompts_raw]
+    if missing_prompts:
+        raise CodetteError(f"Missing prompts in config: {', '.join(missing_prompts)}")
+
+    codex = CodexConfig(
+        binary=str(codex_raw.get("binary", "codex")),
+        model=(str(codex_raw["model"]) if "model" in codex_raw and codex_raw["model"] else None),
+        model_reasoning_effort=(
+            str(codex_raw.get("model_reasoning_effort")).strip()
+            if codex_raw.get("model_reasoning_effort")
+            else None
+        ),
+        mock_responses_file=_resolve_optional_path(config_dir, codex_raw.get("mock_responses_file")),
+        mock_log_file=_resolve_optional_path(config_dir, codex_raw.get("mock_log_file")),
+        mock_strict=bool(codex_raw.get("mock_strict", True)),
+        extra_args=[str(arg) for arg in codex_raw.get("extra_args", [])],
+        skip_git_repo_check=bool(codex_raw.get("skip_git_repo_check", False)),
+        ephemeral=bool(codex_raw.get("ephemeral", False)),
+        dangerously_bypass_approvals_and_sandbox=bool(
+            codex_raw.get("dangerously_bypass_approvals_and_sandbox", False)
+        ),
+        initial_session_id=(
+            str(codex_raw.get("initial_session_id")).strip() if codex_raw.get("initial_session_id") else None
+        ),
+        resume_last_session=bool(codex_raw.get("resume_last_session", False)),
+        sticky_session=bool(codex_raw.get("sticky_session", False)),
+        output_mode=str(codex_raw.get("output_mode", "json")).strip().lower(),
+    )
+    if codex.output_mode not in {"json", "text"}:
+        raise CodetteError("codex.output_mode must be 'json' or 'text'")
+
+    if codex.initial_session_id and codex.resume_last_session:
+        raise CodetteError("codex.initial_session_id and codex.resume_last_session cannot both be set")
+    if (codex.initial_session_id or codex.resume_last_session) and not codex.sticky_session:
+        raise CodetteError(
+            "codex.sticky_session must be true when using codex.initial_session_id/resume_last_session"
+        )
+
+    behavior = BehaviorConfig(
+        max_keep_going=int(behavior_raw.get("max_keep_going", 20)),
+        yes_values={str(v).strip().lower() for v in behavior_raw.get("yes_values", ["y", "yes"])},
+        no_values={str(v).strip().lower() for v in behavior_raw.get("no_values", ["n", "no"])},
+        none_values={
+            str(v).strip().lower() for v in behavior_raw.get("none_values", ["", "none", "null", "no_task"])
+        },
+        stop_on_task_error=bool(behavior_raw.get("stop_on_task_error", True)),
+        wip_commit_every_n_turns=int(behavior_raw.get("wip_commit_every_n_turns", 0)),
+    )
+    if behavior.wip_commit_every_n_turns < 0:
+        raise CodetteError("behavior.wip_commit_every_n_turns must be >= 0")
+
+    prompts = PromptConfig(
+        derive_task_id=str(prompts_raw["derive_task_id"]),
+        initial=str(prompts_raw["initial"]),
+        is_done=str(prompts_raw["is_done"]),
+        keep_going=str(prompts_raw["keep_going"]),
+        move_to_done=str(prompts_raw["move_to_done"]),
+        commit=str(prompts_raw["commit"]),
+        wip_commit=str(
+            prompts_raw.get(
+                "wip_commit",
+                (
+                    "Task {task_id} is still in progress after {turn_count} work turns.\n"
+                    "Create a WIP commit for progress under the current working directory only.\n"
+                    "Use commit message: chore(todo): wip {task_id} (turn {turn_count})\n"
+                    "If there is nothing to commit, reply with a short explanation."
+                ),
+            )
+        ),
+        requires_tests=str(prompts_raw.get("requires_tests", PromptConfig.requires_tests)),
+        initial_no_tests=str(prompts_raw.get("initial_no_tests", PromptConfig.initial_no_tests)),
+    )
+    checkpoint = CheckpointConfig(
+        enabled=bool(checkpoint_raw.get("enabled", True)),
+        file=_resolve_optional_path(config_dir, checkpoint_raw.get("file")),
+    )
+    event_log = EventLogConfig(
+        enabled=bool(event_log_raw.get("enabled", True)),
+        file=_resolve_optional_path(config_dir, event_log_raw.get("file")),
+    )
+    ui = UiConfig(
+        color=str(ui_raw.get("color", "auto")).strip().lower(),
+        transcript_enabled=bool(ui_raw.get("transcript_enabled", True)),
+        transcript_file=_resolve_optional_path(config_dir, ui_raw.get("transcript_file")),
+        fold_tool_output=bool(ui_raw.get("fold_tool_output", True)),
+        tool_output_head_lines=int(ui_raw.get("tool_output_head_lines", 40)),
+        tool_output_tail_lines=int(ui_raw.get("tool_output_tail_lines", 20)),
+    )
+    if ui.color not in {"auto", "always", "never"}:
+        raise CodetteError("ui.color must be one of: auto, always, never")
+    if ui.tool_output_head_lines < 0:
+        raise CodetteError("ui.tool_output_head_lines must be >= 0")
+    if ui.tool_output_tail_lines < 0:
+        raise CodetteError("ui.tool_output_tail_lines must be >= 0")
+
+    return AppConfig(
+        codex=codex,
+        behavior=behavior,
+        prompts=prompts,
+        checkpoint=checkpoint,
+        event_log=event_log,
+        ui=ui,
+    )

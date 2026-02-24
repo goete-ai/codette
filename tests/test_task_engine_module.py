@@ -1,0 +1,230 @@
+from __future__ import annotations
+
+import io
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+from test_support import make_config
+
+from codette.codex_runner import SessionState
+from codette.common import BurnDownError
+from codette.common import StopController
+from codette.task_engine import derive_task_id, process_task, run_loop
+
+
+class SequenceRunner:
+    def __init__(self, responses: list[str]) -> None:
+        self._responses = responses
+        self.prompts: list[str] = []
+
+    def run(self, codex, work_dir, prompt, state, stop_controller, verbose):
+        self.prompts.append(prompt)
+        if not self._responses:
+            raise AssertionError("runner exhausted")
+        return self._responses.pop(0)
+
+
+class TaskEngineModuleTests(unittest.TestCase):
+    def test_derive_task_id_uses_runner_contract(self) -> None:
+        cfg = make_config()
+        runner = SequenceRunner(["TASK-10"])
+        task_id = derive_task_id(cfg, Path("."), SessionState(), StopController(), False, runner)
+        self.assertEqual(task_id, "TASK-10")
+        self.assertEqual(runner.prompts, ["derive"])
+
+    def test_process_task_uses_runner_contract(self) -> None:
+        cfg = make_config()
+        runner = SequenceRunner(["started", "n", "continued", "y", "moved", "committed"])
+        process_task(cfg, Path("."), "TASK-2", SessionState(), StopController(), False, runner)
+        self.assertEqual(
+            runner.prompts,
+            [
+                "initial TASK-2",
+                "is_done TASK-2",
+                "keep_going TASK-2",
+                "is_done TASK-2",
+                "move_to_done TASK-2",
+                "commit TASK-2",
+            ],
+        )
+
+    def test_process_task_uses_no_test_initial_when_prompt_says_no(self) -> None:
+        cfg = make_config(prompts={"requires_tests": "requires_tests {task_id}", "initial_no_tests": "initial_no_tests {task_id}"})
+        runner = SequenceRunner(["n", "started", "y", "moved", "committed"])
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "TODO.md").write_text("# TODO\n- [ ] TASK-2: should not add tests for this task\n")
+            (work_dir / "DONE.md").write_text("# Done\n")
+            process_task(cfg, work_dir, "TASK-2", SessionState(), StopController(), False, runner)
+
+        self.assertEqual(
+            runner.prompts,
+            [
+                "requires_tests TASK-2",
+                "initial_no_tests TASK-2",
+                "is_done TASK-2",
+                "move_to_done TASK-2",
+                "commit TASK-2",
+            ],
+        )
+
+    def test_process_task_uses_standard_initial_when_prompt_says_yes(self) -> None:
+        cfg = make_config(prompts={"requires_tests": "requires_tests {task_id}", "initial_no_tests": "initial_no_tests {task_id}"})
+        runner = SequenceRunner(["y", "started", "y", "moved", "committed"])
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "TODO.md").write_text("# TODO\n- [ ] TASK-2: do not run tests unless needed\n")
+            (work_dir / "DONE.md").write_text("# Done\n")
+            process_task(cfg, work_dir, "TASK-2", SessionState(), StopController(), False, runner)
+
+        self.assertEqual(
+            runner.prompts,
+            [
+                "requires_tests TASK-2",
+                "initial TASK-2",
+                "is_done TASK-2",
+                "move_to_done TASK-2",
+                "commit TASK-2",
+            ],
+        )
+
+    def test_process_task_raises_on_unexpected_requires_tests_answer(self) -> None:
+        cfg = make_config(prompts={"requires_tests": "requires_tests {task_id}", "initial_no_tests": "initial_no_tests {task_id}"})
+        runner = SequenceRunner(["maybe"])
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "TODO.md").write_text("# TODO\n- [ ] TASK-9: no tests for this change\n")
+            (work_dir / "DONE.md").write_text("# Done\n")
+            with self.assertRaises(BurnDownError):
+                process_task(cfg, work_dir, "TASK-9", SessionState(), StopController(), False, runner)
+
+    def test_process_task_raises_on_unexpected_done_value(self) -> None:
+        cfg = make_config()
+        runner = SequenceRunner(["started", "maybe"])
+        with self.assertRaises(BurnDownError):
+            process_task(cfg, Path("."), "TASK-X", SessionState(), StopController(), False, runner)
+
+    def test_run_loop_stops_when_no_task(self) -> None:
+        cfg = make_config()
+        runner = SequenceRunner(["no_task"])
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "TODO.md").write_text("# TODO\n")
+            (work_dir / "DONE.md").write_text("# Done\n")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = run_loop(
+                    cfg,
+                    work_dir,
+                    SessionState(),
+                    StopController(),
+                    runner,
+                    max_tasks=0,
+                    verbose=False,
+                )
+
+        self.assertEqual(rc, 0)
+        self.assertIn("No remaining TODO tasks reported by Codex", out.getvalue())
+
+    def test_run_loop_falls_back_to_local_task_when_codex_reports_no_task(self) -> None:
+        cfg = make_config()
+        runner = SequenceRunner(["no_task", "started", "y", "moved", "committed"])
+
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "TODO.md").write_text("# TODO\n- [ ] TASK-1: demo\n")
+            (work_dir / "DONE.md").write_text("# Done\n")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = run_loop(
+                    cfg,
+                    work_dir,
+                    SessionState(),
+                    StopController(),
+                    runner,
+                    max_tasks=1,
+                    verbose=False,
+                    tracker_backup=False,
+                )
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                runner.prompts,
+                [
+                    "derive",
+                    "initial TASK-1",
+                    "is_done TASK-1",
+                    "move_to_done TASK-1",
+                    "commit TASK-1",
+                ],
+            )
+            self.assertIn("Completed task: TASK-1", out.getvalue())
+
+    def test_run_loop_uses_no_test_initial_when_task_requests_no_tests(self) -> None:
+        cfg = make_config(prompts={"requires_tests": "requires_tests {task_id}", "initial_no_tests": "initial_no_tests {task_id}"})
+        runner = SequenceRunner(["TASK-1", "n", "started", "y", "moved", "committed"])
+
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "TODO.md").write_text("# TODO\n- [ ] TASK-1: skip tests for this documentation-only change\n")
+            (work_dir / "DONE.md").write_text("# Done\n")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = run_loop(
+                    cfg,
+                    work_dir,
+                    SessionState(),
+                    StopController(),
+                    runner,
+                    max_tasks=1,
+                    verbose=False,
+                )
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                runner.prompts,
+                [
+                    "derive",
+                    "requires_tests TASK-1",
+                    "initial_no_tests TASK-1",
+                    "is_done TASK-1",
+                    "move_to_done TASK-1",
+                    "commit TASK-1",
+                ],
+            )
+
+    def test_run_loop_tracker_backup_overrides_derive_and_reconciles_move(self) -> None:
+        cfg = make_config()
+        runner = SequenceRunner(["BAD-TASK", "started", "y", "moved", "committed"])
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "TODO.md").write_text("# TODO\n- [ ] TASK-1: demo\n")
+            (work_dir / "DONE.md").write_text("# Done\n")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = run_loop(
+                    cfg,
+                    work_dir,
+                    SessionState(),
+                    StopController(),
+                    runner,
+                    max_tasks=1,
+                    verbose=False,
+                    tracker_backup=True,
+                )
+
+            self.assertEqual(rc, 0)
+            self.assertIn("initial TASK-1", runner.prompts)
+            self.assertNotIn("initial BAD-TASK", runner.prompts)
+            self.assertNotIn("TASK-1", (work_dir / "TODO.md").read_text())
+            self.assertIn("TASK-1", (work_dir / "DONE.md").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

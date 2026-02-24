@@ -1,0 +1,144 @@
+[codex]
+# Path to codex CLI binary
+binary = "codex"
+# Optional model override
+model = "gpt-5.3-codex"
+# Optional reasoning effort override passed as:
+# `-c model_reasoning_effort="<value>"`
+# Examples: "low", "medium", "high", "xhigh"
+model_reasoning_effort = "high"
+# Optional local mock mode for tests (skips real codex invocation):
+# - Supports JSON list, JSON object {"responses":[...]} or plain text (one response per line).
+# - Relative paths are resolved from this config file's directory.
+# mock_responses_file = "tests/fixtures/mock_responses.json"
+# mock_log_file = "tmp/mock_codex_log.jsonl"
+mock_strict = true
+# Output mode:
+# - "json": machine-parsed events (default/recommended)
+# - "text": interactive-style transcript printed live
+output_mode = "text"
+
+# Extra args passed to every `codex exec` call.
+# Example to allow autonomous editing: ["--dangerously-bypass-approvals-and-sandbox"]
+extra_args = []
+
+# Set true if you run outside a git repo
+skip_git_repo_check = false
+# Set true if you don't want persisted codex sessions
+ephemeral = false
+# Explicit flag equivalent to codex CLI --dangerously-bypass-approvals-and-sandbox
+dangerously_bypass_approvals_and_sandbox = true
+
+# Session controls:
+# - sticky_session=true reuses one codex session across turns via `codex exec resume`.
+# - initial_session_id resumes a specific existing session for the first turn.
+# - resume_last_session=true resumes the most recent session for the first turn.
+sticky_session = true
+# initial_session_id = "019c8152-f034-75f0-adf8-68efef4177bd"
+resume_last_session = false
+
+[behavior]
+max_keep_going = 200
+stop_on_task_error = true
+yes_values = ["y", "yes"]
+no_values = ["n", "no"]
+none_values = ["", "none", "null", "no_task"]
+# 0 disables WIP commits. If > 0, asks codex for a WIP commit every N work turns
+# while a task is still incomplete.
+wip_commit_every_n_turns = 5
+# Use CLI `--dry-run` for preflight-only audits (no codex invocation, no file edits).
+# Commit-scope guardrails are always enforced before commit prompts.
+# Optional local tracker parsing backup is CLI-only:
+# pass `--tracker-backup` to enable explicit TODO/DONE task-id parsing,
+# duplicate detection, and local move reconciliation safeguards.
+
+[checkpoint]
+# Persist run progress so interrupted runs can continue without re-deriving task state.
+enabled = true
+# Optional explicit path. If omitted, defaults to <work-dir>/.codette_checkpoint.json
+# file = "tmp/codette_checkpoint.json"
+
+[event_log]
+# Structured per-turn event log for observability/debugging.
+enabled = true
+# Optional explicit path. If omitted, defaults to <work-dir>/.codette_events.jsonl
+# file = "tmp/codette_events.jsonl"
+
+[ui]
+# Colorized UI output:
+# - auto: color only when writing to a TTY
+# - always: force ANSI colors
+# - never: disable colors
+color = "auto"
+# Preserve user/assistant/tool output in a scrollback-friendly transcript file.
+transcript_enabled = true
+# Optional explicit path. If omitted, defaults to <work-dir>/.codette_ui.log
+# transcript_file = "tmp/codette_ui.log"
+# Collapse large tool output by showing only first/last lines.
+fold_tool_output = true
+tool_output_head_lines = 40
+tool_output_tail_lines = 20
+
+[prompts]
+derive_task_id = """
+Read TODO.md in the current working directory.
+Return exactly one token:
+- the next task ID to work on (preferred ordering is the file order), or
+- no_task if there are no remaining TODO items.
+Do not include any extra text.
+"""
+
+initial = """
+TODO item {task_id}: Fully, completely, expansively, and exhaustively complete the step in TODO.md.  Go beyond the letter to the spirit of the task, to that horizon it's striving for. Add a veritable overflowing cornucopia of tests--fix any bugs the tests reveal. If there's anything to clarify in the documentation as a result of these changes, do so. Ensure that all tests pass, including docker tests.
+"""
+
+requires_tests = """
+TODO item {task_id} includes optional testing guidance.
+Task text:
+{task_text}
+
+Should this task require tests?
+
+Reply with exactly one character:
+y if tests are required
+n if tests are not required
+No other text.
+"""
+
+initial_no_tests = """
+TODO item {task_id}: Fully and completely complete the step in TODO.md.
+Follow the spirit of the task.
+Do not add or run tests unless strictly required to fix a discovered bug or prevent a regression.
+"""
+
+is_done = """
+TODO item {task_id} is a giant task.  Is it really accurate to say step as written (see DONE.md for text, git diff for changes, and current working tree for ground truth) are fully and completely completed?  Is the spirit of the TODO completed, not merely the concrete items enumerated?
+
+Reply with exactly one character:
+y if it is fully done,
+n if more work is still required.
+No other text.
+"""
+
+keep_going = """
+TODO item {task_id}: Enumerate the tasks required to fully and completely complete the task in the todo tracker.  Keep going until they're complete.
+"""
+
+wip_commit = """
+Task {task_id} is still in progress after {turn_count} work turns.
+Create a WIP commit for current progress limited to files under the current working directory.
+If there is nothing to commit, reply with a short explanation.
+"""
+
+move_to_done = """
+Move task {task_id} from TODO.md to DONE.md in this working directory.
+Preserve markdown formatting and remove it from TODO.md so it does not appear twice.
+Then stop.
+"""
+
+commit = """
+Create one git commit for completed task {task_id}.
+Only stage and commit files under the current working directory (no files outside this directory).
+Use the same style of commit message that other commits for this working directory have.  It should look something like '[path: to: dir] Short message' and be under the 50 character first line limit.
+If there is nothing to commit, reply with a short explanation.
+"""

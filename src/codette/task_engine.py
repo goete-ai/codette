@@ -1,0 +1,690 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from time import perf_counter
+
+from .checkpoint import CheckpointStore, PersistedRunState
+from .codex_runner import CodexRunner, SessionState, codex_command_mode
+from .event_log import EventLogger
+from .guardrails import enforce_commit_scope
+from .common import CodetteError, StopAfterTurn, StopController
+from .config import AppConfig
+from .parsing import format_prompt, normalize_single_token
+from .tracker import next_todo_task_id, parse_tracker_snapshot, reconcile_task_move
+from .ui import err, out
+
+
+_NO_TEST_HINT_PATTERNS = (
+    re.compile(r"\bno\s+tests?\b", re.IGNORECASE),
+    re.compile(r"\bwithout\s+tests?\b", re.IGNORECASE),
+    re.compile(r"\bskip\s+tests?\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:do\s+not|don't|dont|should\s+not|shouldn't|shouldnt)\s+(?:add|write|run)?\s*tests?\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def _task_line_text(work_dir: Path, task_id: str) -> str | None:
+    todo_path = work_dir / "TODO.md"
+    done_path = work_dir / "DONE.md"
+    if not todo_path.exists() or not done_path.exists():
+        return None
+    snapshot = parse_tracker_snapshot(todo_path, done_path)
+    for occ in snapshot.todo:
+        if occ.task_id == task_id:
+            return occ.line_text
+    return None
+
+
+def _task_has_no_test_hint(task_line: str | None) -> bool:
+    if not task_line:
+        return False
+    return any(pattern.search(task_line) for pattern in _NO_TEST_HINT_PATTERNS)
+
+
+def _requires_tests_from_answer(cfg: AppConfig, task_id: str, answer: str) -> bool:
+    token = normalize_single_token(answer)
+    if token in cfg.behavior.yes_values:
+        return True
+    if token in cfg.behavior.no_values:
+        return False
+    raise CodetteError(
+        f"Unexpected requires_tests answer for task {task_id!r}: {answer!r}. "
+        f"Expected one of {sorted(cfg.behavior.yes_values | cfg.behavior.no_values)}"
+    )
+
+
+def derive_task_id(
+    cfg: AppConfig,
+    work_dir: Path,
+    state: SessionState,
+    stop_controller: StopController,
+    verbose: bool,
+    runner: CodexRunner,
+) -> str | None:
+    prompt = format_prompt(cfg.prompts.derive_task_id)
+    response = runner.run(cfg.codex, work_dir, prompt, state, stop_controller, verbose)
+
+    token = normalize_single_token(response)
+    if token in cfg.behavior.none_values:
+        return None
+
+    return response.strip()
+
+
+def process_task(
+    cfg: AppConfig,
+    work_dir: Path,
+    task_id: str,
+    state: SessionState,
+    stop_controller: StopController,
+    verbose: bool,
+    runner: CodexRunner,
+    tracker_backup: bool = False,
+    commit_scope_guardrail: bool = True,
+) -> None:
+    work_turn_count = 1
+    task_line = _task_line_text(work_dir, task_id)
+    initial_template = cfg.prompts.initial
+    if _task_has_no_test_hint(task_line):
+        requires_tests_answer = runner.run(
+            cfg.codex,
+            work_dir,
+            format_prompt(cfg.prompts.requires_tests, task_id=task_id, task_text=task_line or ""),
+            state,
+            stop_controller,
+            verbose,
+        )
+        requires_tests = _requires_tests_from_answer(cfg, task_id, requires_tests_answer)
+        if not requires_tests:
+            initial_template = cfg.prompts.initial_no_tests
+
+    runner.run(
+        cfg.codex,
+        work_dir,
+        format_prompt(initial_template, task_id=task_id),
+        state,
+        stop_controller,
+        verbose,
+    )
+
+    for attempt in range(1, cfg.behavior.max_keep_going + 1):
+        answer = runner.run(
+            cfg.codex,
+            work_dir,
+            format_prompt(cfg.prompts.is_done, task_id=task_id),
+            state,
+            stop_controller,
+            verbose,
+        )
+        token = normalize_single_token(answer)
+
+        if token in cfg.behavior.yes_values:
+            break
+
+        if token in cfg.behavior.no_values:
+            if (
+                cfg.behavior.wip_commit_every_n_turns > 0
+                and work_turn_count % cfg.behavior.wip_commit_every_n_turns == 0
+            ):
+                runner.run(
+                    cfg.codex,
+                    work_dir,
+                    format_prompt(cfg.prompts.wip_commit, task_id=task_id, turn_count=work_turn_count),
+                    state,
+                    stop_controller,
+                    verbose,
+                )
+            runner.run(
+                cfg.codex,
+                work_dir,
+                format_prompt(cfg.prompts.keep_going, task_id=task_id),
+                state,
+                stop_controller,
+                verbose,
+            )
+            work_turn_count += 1
+            continue
+
+        raise CodetteError(
+            f"Unexpected is_done answer for task {task_id!r} on attempt {attempt}: {answer!r}. "
+            f"Expected one of {sorted(cfg.behavior.yes_values | cfg.behavior.no_values)}"
+        )
+    else:
+        raise CodetteError(
+            f"Task {task_id!r} did not reach a yes answer after {cfg.behavior.max_keep_going} keep-going attempts"
+        )
+
+    runner.run(
+        cfg.codex,
+        work_dir,
+        format_prompt(cfg.prompts.move_to_done, task_id=task_id),
+        state,
+        stop_controller,
+        verbose,
+    )
+    if tracker_backup:
+        reconcile_task_move(work_dir / "TODO.md", work_dir / "DONE.md", task_id)
+    if commit_scope_guardrail:
+        enforce_commit_scope(work_dir)
+    runner.run(
+        cfg.codex,
+        work_dir,
+        format_prompt(cfg.prompts.commit, task_id=task_id),
+        state,
+        stop_controller,
+        verbose,
+    )
+
+
+def ensure_baseline_files(work_dir: Path) -> None:
+    todo = work_dir / "TODO.md"
+    done = work_dir / "DONE.md"
+    if not todo.exists():
+        raise CodetteError(f"Missing required file: {todo}")
+    if not done.exists():
+        done.write_text("# Done\n\n")
+
+
+@dataclass
+class LoopState:
+    current_task_id: str | None = None
+    phase: str = "derive_task_id"
+    work_turn_count: int = 1
+    completed_tasks: int = 0
+    total_turns: int = 0
+
+
+PHASE_DERIVE = "derive_task_id"
+PHASE_REQUIRES_TESTS = "requires_tests"
+PHASE_INITIAL = "initial"
+PHASE_INITIAL_NO_TESTS = "initial_no_tests"
+PHASE_IS_DONE = "is_done"
+PHASE_WIP_COMMIT = "wip_commit"
+PHASE_KEEP_GOING = "keep_going"
+PHASE_MOVE_TO_DONE = "move_to_done"
+PHASE_COMMIT = "commit"
+VALID_PHASES = {
+    PHASE_DERIVE,
+    PHASE_REQUIRES_TESTS,
+    PHASE_INITIAL,
+    PHASE_INITIAL_NO_TESTS,
+    PHASE_IS_DONE,
+    PHASE_WIP_COMMIT,
+    PHASE_KEEP_GOING,
+    PHASE_MOVE_TO_DONE,
+    PHASE_COMMIT,
+}
+
+
+def _save_checkpoint(checkpoint_store: CheckpointStore | None, loop_state: LoopState, session_state: SessionState) -> None:
+    if checkpoint_store is None or not checkpoint_store.enabled:
+        return
+    checkpoint_store.save(
+        PersistedRunState(
+            current_task_id=loop_state.current_task_id,
+            phase=loop_state.phase,
+            work_turn_count=loop_state.work_turn_count,
+            completed_tasks=loop_state.completed_tasks,
+            total_turns=loop_state.total_turns,
+            session_id=session_state.session_id,
+            consumed_initial_resume=session_state.consumed_initial_resume,
+            mock_index=session_state.mock_index,
+        )
+    )
+
+
+def _task_id_or_error(loop_state: LoopState) -> str:
+    if not loop_state.current_task_id:
+        raise CodetteError(f"Checkpoint phase '{loop_state.phase}' requires current_task_id, but none is set")
+    return loop_state.current_task_id
+
+
+def load_loop_state(persisted: PersistedRunState | None) -> LoopState:
+    if persisted is None:
+        return LoopState()
+    return LoopState(
+        current_task_id=persisted.current_task_id,
+        phase=persisted.phase,
+        work_turn_count=persisted.work_turn_count,
+        completed_tasks=persisted.completed_tasks,
+        total_turns=persisted.total_turns,
+    )
+
+
+def _classify_response(cfg: AppConfig, prompt_type: str, response: str) -> str:
+    token = normalize_single_token(response)
+    if prompt_type == "derive_task_id":
+        if token in cfg.behavior.none_values:
+            return "none"
+        return "task_id"
+    if prompt_type == "is_done":
+        if token in cfg.behavior.yes_values:
+            return "yes"
+        if token in cfg.behavior.no_values:
+            return "no"
+        return "other"
+    if prompt_type == "requires_tests":
+        if token in cfg.behavior.yes_values:
+            return "yes"
+        if token in cfg.behavior.no_values:
+            return "no"
+        return "other"
+    if not response.strip():
+        return "empty"
+    return "text"
+
+
+def _run_turn_logged(
+    cfg: AppConfig,
+    work_dir: Path,
+    state: SessionState,
+    stop_controller: StopController,
+    runner: CodexRunner,
+    *,
+    prompt: str,
+    prompt_type: str,
+    task_id: str | None,
+    phase: str,
+    verbose: bool,
+    loop_state: LoopState,
+    event_logger: EventLogger | None,
+) -> str:
+    turn_index = loop_state.total_turns + 1
+    command_mode = codex_command_mode(cfg.codex, state)
+    start = perf_counter()
+    try:
+        response = runner.run(cfg.codex, work_dir, prompt, state, stop_controller, verbose)
+    except StopAfterTurn as exc:
+        elapsed_ms = int((perf_counter() - start) * 1000)
+        if event_logger is not None:
+            event_logger.write(
+                turn_index=turn_index,
+                phase=phase,
+                prompt_type=prompt_type,
+                task_id=task_id,
+                codex_command_mode=command_mode,
+                codex_output_mode=cfg.codex.output_mode,
+                response_classification="none",
+                elapsed_ms=elapsed_ms,
+                exit_status="stopped",
+                session_id=state.session_id,
+                error=str(exc),
+            )
+        raise
+    except CodetteError as exc:
+        elapsed_ms = int((perf_counter() - start) * 1000)
+        if event_logger is not None:
+            event_logger.write(
+                turn_index=turn_index,
+                phase=phase,
+                prompt_type=prompt_type,
+                task_id=task_id,
+                codex_command_mode=command_mode,
+                codex_output_mode=cfg.codex.output_mode,
+                response_classification="none",
+                elapsed_ms=elapsed_ms,
+                exit_status="error",
+                session_id=state.session_id,
+                error=str(exc),
+            )
+        raise
+
+    elapsed_ms = int((perf_counter() - start) * 1000)
+    if stop_controller.requested:
+        if event_logger is not None:
+            event_logger.write(
+                turn_index=turn_index,
+                phase=phase,
+                prompt_type=prompt_type,
+                task_id=task_id,
+                codex_command_mode=command_mode,
+                codex_output_mode=cfg.codex.output_mode,
+                response_classification="none",
+                elapsed_ms=elapsed_ms,
+                exit_status="stopped",
+                session_id=state.session_id,
+                error="Stop requested by user",
+            )
+        raise StopAfterTurn("Stop requested by user")
+
+    classification = _classify_response(cfg, prompt_type, response)
+    if event_logger is not None:
+        event_logger.write(
+            turn_index=turn_index,
+            phase=phase,
+            prompt_type=prompt_type,
+            task_id=task_id,
+            codex_command_mode=command_mode,
+            codex_output_mode=cfg.codex.output_mode,
+            response_classification=classification,
+            elapsed_ms=elapsed_ms,
+            exit_status="ok",
+            session_id=state.session_id,
+            response_text=response,
+        )
+    loop_state.total_turns += 1
+    return response
+
+
+def run_loop(
+    cfg: AppConfig,
+    work_dir: Path,
+    state: SessionState,
+    stop_controller: StopController,
+    runner: CodexRunner,
+    *,
+    max_tasks: int,
+    verbose: bool,
+    loop_state: LoopState | None = None,
+    checkpoint_store: CheckpointStore | None = None,
+    tracker_backup: bool = False,
+    event_logger: EventLogger | None = None,
+    commit_scope_guardrail: bool = True,
+) -> int:
+    current = loop_state or LoopState()
+    if current.phase not in VALID_PHASES:
+        raise CodetteError(f"Invalid checkpoint phase: {current.phase!r}")
+    if current.phase != PHASE_DERIVE and not current.current_task_id:
+        raise CodetteError(f"Invalid checkpoint: phase {current.phase!r} requires current_task_id")
+    if commit_scope_guardrail:
+        try:
+            enforce_commit_scope(work_dir)
+        except CodetteError as exc:
+            err(f"Run failed: {exc}")
+            return 1
+
+    while True:
+        if max_tasks and current.completed_tasks >= max_tasks:
+            out(f"Reached --max-tasks={max_tasks}; stopping.", level="muted")
+            break
+
+        try:
+            if stop_controller.requested:
+                raise StopAfterTurn("Stop requested by user")
+
+            _save_checkpoint(checkpoint_store, current, state)
+
+            if current.phase == PHASE_DERIVE:
+                derive_response = _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(cfg.prompts.derive_task_id),
+                    prompt_type=PHASE_DERIVE,
+                    task_id=None,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                token = normalize_single_token(derive_response)
+                if token in cfg.behavior.none_values:
+                    task_id = None
+                else:
+                    task_id = derive_response.strip()
+
+                should_validate_initial_no_task = task_id is None and current.completed_tasks == 0
+                local_task_id: str | None = None
+                local_task_error: CodetteError | None = None
+                if tracker_backup or should_validate_initial_no_task:
+                    try:
+                        local_task_id = next_todo_task_id(work_dir / "TODO.md", work_dir / "DONE.md")
+                    except CodetteError as exc:
+                        local_task_error = exc
+
+                if tracker_backup:
+                    if local_task_error is not None:
+                        raise local_task_error
+                    if task_id != local_task_id:
+                        task_id = local_task_id
+                elif should_validate_initial_no_task and local_task_id is not None:
+                    err(
+                        (
+                            f"Codex reported no_task but local TODO still has {local_task_id}; "
+                            "continuing with local task ID."
+                        ),
+                        level="warning",
+                    )
+                    task_id = local_task_id
+                elif should_validate_initial_no_task and local_task_error is not None and verbose:
+                    err(
+                        f"Could not verify local TODO state after no_task response: {local_task_error}",
+                        level="warning",
+                    )
+
+                if task_id is None:
+                    out("No remaining TODO tasks reported by Codex; stopping.", level="muted")
+                    if checkpoint_store is not None:
+                        checkpoint_store.clear()
+                    break
+
+                current.current_task_id = task_id
+                current.phase = PHASE_REQUIRES_TESTS
+                current.work_turn_count = 1
+                out(f"Processing task: {task_id}")
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            task_id = _task_id_or_error(current)
+
+            if current.phase == PHASE_REQUIRES_TESTS:
+                task_line = _task_line_text(work_dir, task_id)
+                if not _task_has_no_test_hint(task_line):
+                    current.phase = PHASE_INITIAL
+                    _save_checkpoint(checkpoint_store, current, state)
+                    continue
+
+                requires_tests_answer = _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(cfg.prompts.requires_tests, task_id=task_id, task_text=task_line or ""),
+                    prompt_type=PHASE_REQUIRES_TESTS,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                requires_tests = _requires_tests_from_answer(cfg, task_id, requires_tests_answer)
+                current.phase = PHASE_INITIAL if requires_tests else PHASE_INITIAL_NO_TESTS
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            if current.phase == PHASE_INITIAL:
+                _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(cfg.prompts.initial, task_id=task_id),
+                    prompt_type=PHASE_INITIAL,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                current.phase = PHASE_IS_DONE
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            if current.phase == PHASE_INITIAL_NO_TESTS:
+                _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(cfg.prompts.initial_no_tests, task_id=task_id),
+                    prompt_type=PHASE_INITIAL_NO_TESTS,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                current.phase = PHASE_IS_DONE
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            if current.phase == PHASE_IS_DONE:
+                if current.work_turn_count > cfg.behavior.max_keep_going:
+                    raise CodetteError(
+                        f"Task {task_id!r} did not reach a yes answer after {cfg.behavior.max_keep_going} "
+                        "keep-going attempts"
+                    )
+                answer = _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(cfg.prompts.is_done, task_id=task_id),
+                    prompt_type=PHASE_IS_DONE,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                token = normalize_single_token(answer)
+                if token in cfg.behavior.yes_values:
+                    current.phase = PHASE_MOVE_TO_DONE
+                elif token in cfg.behavior.no_values:
+                    if (
+                        cfg.behavior.wip_commit_every_n_turns > 0
+                        and current.work_turn_count % cfg.behavior.wip_commit_every_n_turns == 0
+                    ):
+                        current.phase = PHASE_WIP_COMMIT
+                    else:
+                        current.phase = PHASE_KEEP_GOING
+                else:
+                    raise CodetteError(
+                        f"Unexpected is_done answer for task {task_id!r} on attempt {current.work_turn_count}: "
+                        f"{answer!r}. Expected one of {sorted(cfg.behavior.yes_values | cfg.behavior.no_values)}"
+                    )
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            if current.phase == PHASE_WIP_COMMIT:
+                _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(cfg.prompts.wip_commit, task_id=task_id, turn_count=current.work_turn_count),
+                    prompt_type=PHASE_WIP_COMMIT,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                current.phase = PHASE_KEEP_GOING
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            if current.phase == PHASE_KEEP_GOING:
+                _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(cfg.prompts.keep_going, task_id=task_id),
+                    prompt_type=PHASE_KEEP_GOING,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                current.work_turn_count += 1
+                current.phase = PHASE_IS_DONE
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            if current.phase == PHASE_MOVE_TO_DONE:
+                _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(cfg.prompts.move_to_done, task_id=task_id),
+                    prompt_type=PHASE_MOVE_TO_DONE,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                if tracker_backup:
+                    changed = reconcile_task_move(work_dir / "TODO.md", work_dir / "DONE.md", task_id)
+                    if verbose and changed:
+                        err(
+                            f"Tracker backup moved task {task_id} from TODO.md to DONE.md",
+                            level="muted",
+                        )
+                current.phase = PHASE_COMMIT
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            if current.phase == PHASE_COMMIT:
+                if commit_scope_guardrail:
+                    enforce_commit_scope(work_dir)
+                _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(cfg.prompts.commit, task_id=task_id),
+                    prompt_type=PHASE_COMMIT,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                current.completed_tasks += 1
+                out(f"Completed task: {task_id}", level="success")
+                current.current_task_id = None
+                current.phase = PHASE_DERIVE
+                current.work_turn_count = 1
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            raise CodetteError(f"Unhandled phase: {current.phase!r}")
+        except StopAfterTurn:
+            _save_checkpoint(checkpoint_store, current, state)
+            out("Stopping after current turn.", level="warning")
+            return 130
+        except CodetteError as exc:
+            if current.current_task_id is None:
+                err(f"Run failed: {exc}")
+                return 1
+            err(f"Task failed: {current.current_task_id}: {exc}")
+            if cfg.behavior.stop_on_task_error:
+                return 1
+            err("Continuing to next task because stop_on_task_error=false", level="warning")
+            current.current_task_id = None
+            current.phase = PHASE_DERIVE
+            current.work_turn_count = 1
+            _save_checkpoint(checkpoint_store, current, state)
+
+    if checkpoint_store is not None:
+        checkpoint_store.clear()
+    out(f"Codette run finished. Tasks completed: {current.completed_tasks}", level="success")
+    return 0

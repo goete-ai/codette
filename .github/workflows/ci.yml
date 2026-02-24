@@ -1,0 +1,33 @@
+name: codette-ci
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "**"
+  pull_request:
+    paths:
+      - "**"
+
+jobs:
+  quality-gates:
+    runs-on: ubuntu-latest
+    env:
+      COVERAGE_MIN: ""
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install -e .[dev]
+
+      - name: Run static checks and tests
+        run: python -m codette.quality_gates --coverage-min "${COVERAGE_MIN}"

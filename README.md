@@ -1,0 +1,178 @@
+# Codex TODO Burn-Down Script
+
+`codette` automates TODO task execution in a monorepo subdirectory by driving `codex exec` in a loop.
+
+## Layout
+
+- `src/codette/burn_down.py`: compatibility facade that preserves the historical import surface.
+- `src/codette/cli.py`: argument parsing and CLI override application.
+- `src/codette/config.py`: TOML config models and loading/validation.
+- `src/codette/checkpoint.py`: persisted checkpoint schema and JSON file storage.
+- `src/codette/event_log.py`: structured per-turn event log schema and JSONL writer.
+- `src/codette/codex_runner.py`: `CodexRunner` protocol, runner factory, codex command construction, and real/mock implementations.
+- `src/codette/task_engine.py`: task loop orchestration and work-step flow over an injected `CodexRunner` contract.
+- `src/codette/tracker.py`: markdown TODO/DONE task-id parsing, duplicate detection, and optional reconciliation helpers.
+- `src/codette/parsing.py`: response and prompt formatting helpers.
+- `src/codette/common.py`: shared errors and stop-controller behavior.
+- `src/codette/__main__.py`: module entrypoint (`python -m codette`).
+- `burn_down.py`: backward-compatible root wrapper.
+- `pyproject.toml`: package metadata + `codette` console entrypoint.
+- `docs/getting-started.md`: first-run quickstart guide for prerequisites, config bootstrap, first task execution, and common troubleshooting.
+- `tests/`: unit and integration-style tests.
+
+## What it does
+
+1. Asks Codex to derive the next `task_id` from `TODO.md`.
+2. If the TODO text includes a no-test hint, asks Codex whether tests are required (`y`/`n`).
+3. Runs an initial prompt for that task (`initial` or `initial_no_tests` based on the decision).
+4. Repeatedly asks Codex `is_done` (`y`/`n`).
+5. If `n`, sends `keep_going` and asks again.
+6. Optionally asks Codex to create periodic WIP commits every N work turns.
+7. When done, asks Codex to move the item from `TODO.md` to `DONE.md`.
+8. Asks Codex to create a commit scoped to files under that working directory.
+
+All prompts are configurable in TOML. Most prompt templates support `{task_id}`; `prompts.requires_tests` also supports `{task_text}`.
+
+## Setup
+
+```bash
+cp codette.toml.example codette.toml
+# edit codette.toml prompts/flags for your workflow
+chmod +x run.bash
+```
+
+## Run
+
+```bash
+./run.bash --config codette.toml --work-dir path/to/monorepo/subdir
+```
+
+Optional:
+
+```bash
+./run.bash --max-tasks 3 --verbose
+```
+
+For first-run setup and a concise end-to-end onboarding path, see `docs/getting-started.md`.
+
+UI-focused options:
+
+```bash
+./run.bash --ui-color always
+./run.bash --ui-transcript-file /tmp/codette-ui.log
+./run.bash --ui-expand-tool-output
+```
+
+Checkpoint override examples:
+
+```bash
+./run.bash --work-dir path/to/subdir --checkpoint-file /tmp/codette-state.json
+./run.bash --work-dir path/to/subdir --no-checkpoint
+```
+
+Event log override examples:
+
+```bash
+./run.bash --work-dir path/to/subdir --event-log-file /tmp/codette-events.jsonl
+./run.bash --work-dir path/to/subdir --no-event-log
+```
+
+Preflight audit only (no codex calls, no edits):
+
+```bash
+./run.bash --work-dir path/to/subdir --dry-run
+```
+
+Session override example:
+
+```bash
+./run.bash --work-dir path/to/subdir --session-id 019c8152-f034-75f0-adf8-68efef4177bd
+```
+
+Reasoning override example:
+
+```bash
+./run.bash --work-dir path/to/subdir --reasoning-effort low
+```
+
+Mocked invocation example (no real Codex/API calls):
+
+```bash
+./run.bash --work-dir path/to/subdir --mock-responses-file tests/fixtures/mock_responses.json
+```
+
+Enable tracker backup parsing/reconciliation:
+
+```bash
+./run.bash --work-dir path/to/subdir --tracker-backup
+```
+
+## Test
+
+```bash
+PYTHONPATH=src python -m unittest discover -s tests -v
+```
+
+## Quality Gates
+
+Install dev tooling once:
+
+```bash
+python -m pip install -e ".[dev]"
+```
+
+Run lint, type-checking, and tests with one command:
+
+```bash
+python -m codette.quality_gates
+```
+
+Enable an optional coverage threshold:
+
+```bash
+python -m codette.quality_gates --coverage-min 85
+```
+
+`--coverage-min` can also be driven by `COVERAGE_MIN` in CI.
+
+The test suite covers command construction, prompt sequencing across full task loops, and mocked Codex response behavior.
+It also verifies runner selection/injection behavior so mock and subprocess modes share one execution interface.
+Integration-style tests also run against temporary git repositories with synthetic `TODO.md`/`DONE.md` files to validate commit-scope guardrails and checkpoint resume semantics end-to-end.
+
+## Notes
+
+- `TODO.md` must exist in `--work-dir`.
+- If `DONE.md` is missing, the script creates it.
+- The script reads Codex's final response via `--output-last-message`, so both JSON and text output modes work.
+- UI transcript output defaults to `<work-dir>/.codette_ui.log` so prior user/assistant/tool output remains accessible after terminal scrollback is lost.
+- Use `--ui-transcript-file` to place transcript logs elsewhere, or `--no-ui-transcript` to disable transcript files.
+- Use `--ui-color auto|always|never` for terminal colorization control.
+- Large tool output is folded by default (first/last lines with hidden-line summary); use `--ui-expand-tool-output` for full output.
+- Set `--ui-tool-output-tail-lines 0` to hide all trailing folded output lines (head-only folding with hidden-line summary).
+- Tool-output blank lines are preserved in console output and UI transcripts (newline-only lines are not collapsed).
+- Set `codex.output_mode = "text"` to print interactive-style Codex output live (non-JSON mode).
+- Codette observes file changes under `--work-dir` on each turn and emits unified before/after diffs inline.
+- Press `Ctrl-C` once to stop after the current turn completes (or before the next turn starts if idle between turns); press `Ctrl-C` again to stop immediately.
+- For unattended operation, configure `codex.extra_args` or `codex.dangerously_bypass_approvals_and_sandbox` in `codette.toml`.
+- Set `codex.model_reasoning_effort` in config to control reasoning effort by default.
+- You can override reasoning effort per run with `--reasoning-effort <value>`.
+- You can bypass real Codex calls for tests with `codex.mock_responses_file` or `--mock-responses-file`.
+- Mock responses support JSON list, JSON object (`{"responses":[...]}`), or plain text (one response per line).
+- Set `codex.mock_log_file` (or `--mock-log-file`) to capture prompt/response JSONL for assertions.
+- `codex.mock_strict = true` fails when mock responses are exhausted; `false` reuses the last response.
+- `run.bash` installs the package in editable mode and executes the `codette` console script.
+- To resume an existing conversation/session, set:
+  - `codex.sticky_session = true`
+  - `codex.initial_session_id = "<session-id>"` (or `codex.resume_last_session = true`)
+- You can override the configured session id per run with `--session-id <id>`.
+- To enable periodic WIP commits, set `behavior.wip_commit_every_n_turns > 0` and customize `prompts.wip_commit`.
+- If a TODO item includes freeform no-test guidance (for example "no tests", "skip tests", "do not run tests"), Codette asks `prompts.requires_tests` and branches to `prompts.initial` or `prompts.initial_no_tests`.
+- Checkpointing is enabled by default and stores progress in `<work-dir>/.codette_checkpoint.json` unless overridden.
+- Checkpoints include current task id, phase, work-turn counters, and codex session/mock indices for deterministic resume.
+- Event logging is enabled by default and writes JSONL to `<work-dir>/.codette_events.jsonl` unless overridden.
+- Event schema includes: prompt type, task id, codex command mode, response classification, elapsed time, and exit status for each turn.
+- `--tracker-backup` enables local TODO/DONE parser safeguards (explicit task-id matching and duplicate detection).
+- Tracker backup can reconcile `move_to_done` drift by updating `TODO.md`/`DONE.md` locally when Codex output does not.
+- Commit-scope guardrails verify staged files are under `--work-dir` before commit prompts.
+- `--dry-run` performs safe preflight audits (including commit-scope checks) without invoking Codex or mutating files.
+- CI workflow wiring is defined in `.github/workflows/ci.yml` and runs `ruff`, `mypy`, and tests via `python -m codette.quality_gates` using the `.[dev]` extra.
