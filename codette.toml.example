@@ -2,11 +2,11 @@
 # Path to codex CLI binary
 binary = "codex"
 # Optional model override
-model = "gpt-5.3-codex"
+model = "gpt-5.4"
 # Optional reasoning effort override passed as:
 # `-c model_reasoning_effort="<value>"`
 # Examples: "low", "medium", "high", "xhigh"
-model_reasoning_effort = "high"
+model_reasoning_effort = "xhigh"
 # Optional local mock mode for tests (skips real codex invocation):
 # - Supports JSON list, JSON object {"responses":[...]} or plain text (one response per line).
 # - Relative paths are resolved from this config file's directory.
@@ -83,7 +83,7 @@ tool_output_tail_lines = 20
 derive_task_id = """
 Read TODO.md in the current working directory.
 Return exactly one token:
-- the next task ID to work on (preferred ordering is the file order), or
+- the task ID of the first TODO listed in the file, or
 - no_task if there are no remaining TODO items.
 Do not include any extra text.
 """
@@ -122,7 +122,7 @@ No other text.
 """
 
 keep_going = """
-TODO item {task_id}: Enumerate the tasks required to fully and completely complete the task in the todo tracker.  Keep going until they're complete.
+TODO item {task_id}: Enumerate the tasks required to fully and completely complete the task in the task tracker tool.  Then implement each task.  Keep going until they're complete.
 """
 
 wip_commit = """
