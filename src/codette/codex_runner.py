@@ -121,9 +121,9 @@ def emit_work_dir_diff_inline(diff_text: str) -> None:
     if not diff_text:
         return
     ui = current_ui()
-    ui.emit("-- observed file changes --", stream=sys.stdout, level="muted")
+    ui.emit("-- observed file changes --", stream=sys.stdout, level="muted", transcript_role="file_diff")
     for line in diff_text.splitlines():
-        ui.emit(line, stream=sys.stdout, level=_diff_line_level(line))
+        ui.emit(line, stream=sys.stdout, level=_diff_line_level(line), transcript_role="file_diff")
 
 
 def build_codex_command(
@@ -244,6 +244,7 @@ def _run_codex_mock_once(codex: CodexConfig, prompt: str, state: SessionState, v
         err(f"Prompt:\n{prompt}\n", level="muted")
         err(f"Mock response:\n{response}\n", level="muted")
 
+    current_ui().capture_assistant_message(response)
     return response
 
 
@@ -291,6 +292,7 @@ class SubprocessCodexRunner:
         merged_lines: list[str] = []
         return_code: int
         ui_cfg = current_ui().cfg
+        transcript_has_raw_stream = echo_output and ui_cfg.transcript_capture_mode == "full" and not state.suppress_console_stream
         def new_collapser() -> ToolOutputCollapser:
             return ToolOutputCollapser(
                 enabled=echo_output and ui_cfg.fold_tool_output,
@@ -321,7 +323,14 @@ class SubprocessCodexRunner:
                         else:
                             collapser.finish()
                             collapser = new_collapser()
-                            current_ui().emit(line, stream=sys.stdout, level="info", end="", raw=True)
+                            current_ui().emit(
+                                line,
+                                stream=sys.stdout,
+                                level="info",
+                                end="",
+                                raw=True,
+                                transcript_role="raw_output",
+                            )
                 return_code = proc.wait()
         except KeyboardInterrupt:
             raise
@@ -362,6 +371,8 @@ class SubprocessCodexRunner:
             message = parsed
         output_path.unlink(missing_ok=True)
 
+        if not transcript_has_raw_stream:
+            current_ui().capture_assistant_message(message)
         if stop_controller.requested:
             raise StopAfterTurn("Stop requested by user")
 

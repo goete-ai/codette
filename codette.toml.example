@@ -70,10 +70,14 @@ enabled = true
 # - always: force ANSI colors
 # - never: disable colors
 color = "auto"
-# Preserve user/assistant/tool output in a scrollback-friendly transcript file.
+# Preserve user-facing messages in a scrollback-friendly transcript file.
 transcript_enabled = true
 # Optional explicit path. If omitted, defaults to <work-dir>/.codette_ui.log
 # transcript_file = "tmp/codette_ui.log"
+# Transcript capture mode:
+# - "messages": keep codette status lines and final assistant messages only
+# - "full": mirror raw console output, including tool chatter and inline diffs
+transcript_capture_mode = "messages"
 # Collapse large tool output by showing only first/last lines.
 fold_tool_output = true
 tool_output_head_lines = 40

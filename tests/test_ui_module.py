@@ -47,7 +47,7 @@ class UiModuleTests(unittest.TestCase):
             self.assertIn("\x1b[32m", value)
             self.assertIn("hello", value)
 
-    def test_transcript_file_captures_ui_output(self) -> None:
+    def test_transcript_file_captures_only_messages_by_default(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             transcript = Path(td) / "ui.log"
             configure_ui(
@@ -67,6 +67,30 @@ class UiModuleTests(unittest.TestCase):
                 out("first")
                 current_ui().emit_tool_line("tool line\n")
             self.assertTrue(transcript.exists())
+            text = transcript.read_text()
+            self.assertIn("[stdout] [info] first", text)
+            self.assertNotIn("[stdout] [tool] tool line", text)
+
+    def test_transcript_full_mode_includes_tool_output(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            transcript = Path(td) / "ui.log"
+            configure_ui(
+                resolve_ui_config(
+                    UiConfig(
+                        color="never",
+                        transcript_enabled=True,
+                        transcript_file=transcript,
+                        fold_tool_output=False,
+                        tool_output_head_lines=0,
+                        tool_output_tail_lines=0,
+                        transcript_capture_mode="full",
+                    ),
+                    Path(td),
+                )
+            )
+            with redirect_stdout(io.StringIO()):
+                out("first")
+                current_ui().emit_tool_line("tool line\n")
             text = transcript.read_text()
             self.assertIn("[stdout] [info] first", text)
             self.assertIn("[stdout] [tool] tool line", text)
@@ -93,7 +117,7 @@ class UiModuleTests(unittest.TestCase):
                 current_ui().emit_tool_line("line-2\n")
             self.assertEqual(buf.getvalue(), "line-1\n\nline-2\n")
 
-    def test_emit_tool_line_preserves_newlines_in_transcript(self) -> None:
+    def test_emit_tool_line_newlines_are_omitted_from_message_only_transcript(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             transcript = Path(td) / "ui.log"
             configure_ui(
@@ -113,10 +137,51 @@ class UiModuleTests(unittest.TestCase):
                 current_ui().emit_tool_line("line-1\n")
                 current_ui().emit_tool_line("\n")
                 current_ui().emit_tool_line("line-2\n")
+            self.assertFalse(transcript.exists())
+
+    def test_capture_assistant_message_writes_to_message_only_transcript(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            transcript = Path(td) / "ui.log"
+            configure_ui(
+                resolve_ui_config(
+                    UiConfig(
+                        color="never",
+                        transcript_enabled=True,
+                        transcript_file=transcript,
+                        fold_tool_output=False,
+                        tool_output_head_lines=0,
+                        tool_output_tail_lines=0,
+                    ),
+                    Path(td),
+                )
+            )
+            current_ui().capture_assistant_message("assistant final")
             text = transcript.read_text()
-            self.assertIn("[tool] line-1\n", text)
-            self.assertIn("[tool] \n", text)
-            self.assertIn("[tool] line-2\n", text)
+            self.assertIn("[stdout] [info] assistant final", text)
+
+    def test_tool_output_fold_notices_are_omitted_from_message_only_transcript(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            transcript = Path(td) / "ui.log"
+            configure_ui(
+                resolve_ui_config(
+                    UiConfig(
+                        color="never",
+                        transcript_enabled=True,
+                        transcript_file=transcript,
+                        fold_tool_output=True,
+                        tool_output_head_lines=1,
+                        tool_output_tail_lines=1,
+                    ),
+                    Path(td),
+                )
+            )
+            collapser = ToolOutputCollapser(enabled=True, head_lines=1, tail_lines=1)
+            with redirect_stdout(io.StringIO()):
+                collapser.push("line-1\n")
+                collapser.push("line-2\n")
+                collapser.push("line-3\n")
+                collapser.finish()
+            self.assertFalse(transcript.exists())
 
     def test_resolve_ui_config_keeps_explicit_transcript_path(self) -> None:
         with tempfile.TemporaryDirectory() as td:

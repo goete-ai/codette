@@ -48,7 +48,7 @@ EOF
 
 - `.codette_checkpoint.json` for resumable run state.
 - `.codette_events.jsonl` for structured turn/event telemetry.
-- `.codette_ui.log` for user-facing transcript output.
+- `.codette_ui.log` for user-facing transcript output. By default it keeps codette status lines and final assistant messages, not inline diffs or tool chatter.
 
 ## Minimal Configuration Checklist
 

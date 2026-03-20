@@ -15,6 +15,7 @@ class ActiveUiConfig:
     color: str
     transcript_enabled: bool
     transcript_file: Path | None
+    transcript_capture_mode: str
     fold_tool_output: bool
     tool_output_head_lines: int
     tool_output_tail_lines: int
@@ -33,23 +34,42 @@ class ConsoleUi:
         end: str = "\n",
         flush: bool = True,
         raw: bool = False,
+        transcript_role: str = "message",
     ) -> None:
         rendered = text if raw else self._colorize(text, level, stream)
         print(rendered, file=stream, end=end, flush=flush)
-        self._append_transcript(stream=stream, level=level, text=text, end=end)
+        self._append_transcript(stream=stream, level=level, text=text, end=end, transcript_role=transcript_role)
 
     def emit_tool_line(self, line: str) -> None:
         # Preserve tool output exactly as received so blank lines remain visible.
-        self.emit(line, stream=sys.stdout, level="tool", end="", raw=True)
+        self.emit(line, stream=sys.stdout, level="tool", end="", raw=True, transcript_role="tool_output")
 
-    def _append_transcript(self, *, stream: TextIO, level: str, text: str, end: str) -> None:
+    def capture_assistant_message(self, message: str) -> None:
+        if not message.strip():
+            return
+        self._append_transcript(
+            stream=sys.stdout,
+            level="info",
+            text=message,
+            end="\n",
+            transcript_role="message",
+        )
+
+    def _append_transcript(self, *, stream: TextIO, level: str, text: str, end: str, transcript_role: str) -> None:
         if not self.cfg.transcript_enabled or self.cfg.transcript_file is None:
+            return
+        if not self._should_capture_transcript_role(transcript_role):
             return
         self.cfg.transcript_file.parent.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         stream_name = "stderr" if stream is sys.stderr else "stdout"
         with self.cfg.transcript_file.open("a", encoding="utf-8") as fh:
             fh.write(f"{stamp} [{stream_name}] [{level}] {text}{end}")
+
+    def _should_capture_transcript_role(self, transcript_role: str) -> bool:
+        if self.cfg.transcript_capture_mode == "full":
+            return True
+        return transcript_role == "message"
 
     def _colorize(self, text: str, level: str, stream: TextIO) -> str:
         if not self._use_color(stream):
@@ -102,6 +122,7 @@ class ToolOutputCollapser:
                 ),
                 stream=sys.stdout,
                 level="muted",
+                transcript_role="tool_output",
             )
             self._notice_printed = True
 
@@ -113,7 +134,12 @@ class ToolOutputCollapser:
         ui = current_ui()
         hidden = max(self.total - self.head_lines - len(self._tail), 0)
         if hidden > 0:
-            ui.emit(f"... {hidden} lines hidden ...", stream=sys.stdout, level="muted")
+            ui.emit(
+                f"... {hidden} lines hidden ...",
+                stream=sys.stdout,
+                level="muted",
+                transcript_role="tool_output",
+            )
         for line in self._tail:
             ui.emit_tool_line(line)
 
@@ -126,6 +152,7 @@ def resolve_ui_config(cfg: UiConfig, work_dir: Path) -> ActiveUiConfig:
         color=cfg.color,
         transcript_enabled=cfg.transcript_enabled,
         transcript_file=transcript_file,
+        transcript_capture_mode=cfg.transcript_capture_mode,
         fold_tool_output=cfg.fold_tool_output,
         tool_output_head_lines=cfg.tool_output_head_lines,
         tool_output_tail_lines=cfg.tool_output_tail_lines,
@@ -148,6 +175,7 @@ def current_ui() -> ConsoleUi:
                 color="auto",
                 transcript_enabled=False,
                 transcript_file=None,
+                transcript_capture_mode="messages",
                 fold_tool_output=False,
                 tool_output_head_lines=0,
                 tool_output_tail_lines=0,

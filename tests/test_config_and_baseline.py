@@ -41,6 +41,7 @@ class ConfigAndBaselineTests(unittest.TestCase):
                     color = "always"
                     transcript_enabled = true
                     transcript_file = "logs/ui-transcript.log"
+                    transcript_capture_mode = "full"
                     fold_tool_output = true
                     tool_output_head_lines = 12
                     tool_output_tail_lines = 6
@@ -77,6 +78,7 @@ class ConfigAndBaselineTests(unittest.TestCase):
             self.assertEqual(cfg.ui.color, "always")
             self.assertTrue(cfg.ui.transcript_enabled)
             self.assertEqual(cfg.ui.transcript_file, (Path(td) / "logs/ui-transcript.log").resolve())
+            self.assertEqual(cfg.ui.transcript_capture_mode, "full")
             self.assertTrue(cfg.ui.fold_tool_output)
             self.assertEqual(cfg.ui.tool_output_head_lines, 12)
             self.assertEqual(cfg.ui.tool_output_tail_lines, 6)
@@ -124,6 +126,27 @@ class ConfigAndBaselineTests(unittest.TestCase):
                     """
                     [ui]
                     color = "wrong"
+
+                    [prompts]
+                    derive_task_id = "derive"
+                    initial = "initial {task_id}"
+                    is_done = "is_done {task_id}"
+                    keep_going = "keep_going {task_id}"
+                    move_to_done = "move {task_id}"
+                    commit = "commit {task_id}"
+                    """
+                ).strip()
+            )
+            with self.assertRaises(BurnDownError):
+                load_config(cfg_path)
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "burn_down.toml"
+            cfg_path.write_text(
+                textwrap.dedent(
+                    """
+                    [ui]
+                    transcript_capture_mode = "verbose"
 
                     [prompts]
                     derive_task_id = "derive"

@@ -96,6 +96,7 @@ class UiConfig:
     fold_tool_output: bool
     tool_output_head_lines: int
     tool_output_tail_lines: int
+    transcript_capture_mode: str = "messages"
 
 
 def _resolve_optional_path(config_dir: Path, value: Any) -> Path | None:
@@ -219,6 +220,7 @@ def load_config(path: Path) -> AppConfig:
         fold_tool_output=bool(ui_raw.get("fold_tool_output", True)),
         tool_output_head_lines=int(ui_raw.get("tool_output_head_lines", 40)),
         tool_output_tail_lines=int(ui_raw.get("tool_output_tail_lines", 20)),
+        transcript_capture_mode=str(ui_raw.get("transcript_capture_mode", "messages")).strip().lower(),
     )
     if ui.color not in {"auto", "always", "never"}:
         raise CodetteError("ui.color must be one of: auto, always, never")
@@ -226,6 +228,8 @@ def load_config(path: Path) -> AppConfig:
         raise CodetteError("ui.tool_output_head_lines must be >= 0")
     if ui.tool_output_tail_lines < 0:
         raise CodetteError("ui.tool_output_tail_lines must be >= 0")
+    if ui.transcript_capture_mode not in {"messages", "full"}:
+        raise CodetteError("ui.transcript_capture_mode must be 'messages' or 'full'")
 
     return AppConfig(
         codex=codex,

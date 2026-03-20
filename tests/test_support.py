@@ -70,6 +70,7 @@ def make_config(**overrides):
         fold_tool_output=False,
         tool_output_head_lines=40,
         tool_output_tail_lines=20,
+        transcript_capture_mode="messages",
     )
 
     codex_over = overrides.get("codex", {})
