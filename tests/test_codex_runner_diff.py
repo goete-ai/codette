@@ -9,7 +9,13 @@ from unittest.mock import patch
 
 from test_support import make_config
 
-from codette.codex_runner import SessionState, SubprocessCodexRunner, build_work_dir_diff, snapshot_work_dir_files
+from codette.codex_runner import (
+    SessionState,
+    SubprocessCodexRunner,
+    WorkDirFileSnapshot,
+    build_work_dir_diff,
+    snapshot_work_dir_files,
+)
 from codette.common import StopController
 from codette.config import UiConfig
 from codette.ui import configure_ui, resolve_ui_config
@@ -45,8 +51,22 @@ class _FakePopen:
 
 class CodexRunnerDiffTests(unittest.TestCase):
     def test_build_work_dir_diff_reports_before_and_after(self) -> None:
-        before = {"file.txt": b"before\n"}
-        after = {"file.txt": b"after\n"}
+        before = {
+            "file.txt": WorkDirFileSnapshot(
+                size=7,
+                mtime_ns=1,
+                content=b"before\n",
+                content_status="captured",
+            )
+        }
+        after = {
+            "file.txt": WorkDirFileSnapshot(
+                size=6,
+                mtime_ns=2,
+                content=b"after\n",
+                content_status="captured",
+            )
+        }
 
         diff_text = build_work_dir_diff(before, after)
 
@@ -56,7 +76,70 @@ class CodexRunnerDiffTests(unittest.TestCase):
         self.assertIn("-before", diff_text)
         self.assertIn("+after", diff_text)
 
-    def test_subprocess_runner_emits_inline_file_diff_in_text_mode(self) -> None:
+    def test_build_work_dir_diff_omits_large_file_content(self) -> None:
+        before = {
+            "archive.tar": WorkDirFileSnapshot(
+                size=1024,
+                mtime_ns=1,
+                content=None,
+                content_status="too_large",
+            )
+        }
+        after = {
+            "archive.tar": WorkDirFileSnapshot(
+                size=2048,
+                mtime_ns=2,
+                content=None,
+                content_status="too_large",
+            )
+        }
+
+        diff_text = build_work_dir_diff(before, after)
+
+        self.assertIn("diff --git a/archive.tar b/archive.tar", diff_text)
+        self.assertIn("Large file diff omitted", diff_text)
+        self.assertIn("(1024 -> 2048 bytes)", diff_text)
+
+    def test_build_work_dir_diff_reports_added_text_file(self) -> None:
+        before: dict[str, WorkDirFileSnapshot] = {}
+        after = {
+            "new.txt": WorkDirFileSnapshot(
+                size=6,
+                mtime_ns=2,
+                content=b"hello\n",
+                content_status="captured",
+            )
+        }
+
+        diff_text = build_work_dir_diff(before, after)
+
+        self.assertIn("--- /dev/null", diff_text)
+        self.assertIn("+++ b/new.txt", diff_text)
+        self.assertIn("+hello", diff_text)
+
+    def test_build_work_dir_diff_ignores_metadata_only_changes_when_content_matches(self) -> None:
+        before = {
+            "same.txt": WorkDirFileSnapshot(
+                size=5,
+                mtime_ns=1,
+                content=b"same\n",
+                content_status="captured",
+            )
+        }
+        after = {
+            "same.txt": WorkDirFileSnapshot(
+                size=5,
+                mtime_ns=2,
+                content=b"same\n",
+                content_status="captured",
+            )
+        }
+
+        diff_text = build_work_dir_diff(before, after)
+
+        self.assertEqual(diff_text, "")
+
+    def test_subprocess_runner_does_not_emit_inline_file_diff(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             work_dir = Path(td)
             (work_dir / "tracked.txt").write_text("before\n", encoding="utf-8")
@@ -90,11 +173,11 @@ class CodexRunnerDiffTests(unittest.TestCase):
             rendered = stdout.getvalue()
             self.assertEqual(response, "assistant final")
             self.assertIn("codex output line", rendered)
-            self.assertIn("-- observed file changes --", rendered)
-            self.assertIn("--- a/tracked.txt", rendered)
-            self.assertIn("+++ b/tracked.txt", rendered)
-            self.assertIn("-before", rendered)
-            self.assertIn("+after", rendered)
+            self.assertNotIn("-- observed file changes --", rendered)
+            self.assertNotIn("--- a/tracked.txt", rendered)
+            self.assertNotIn("+++ b/tracked.txt", rendered)
+            self.assertNotIn("-before", rendered)
+            self.assertNotIn("+after", rendered)
 
     def test_subprocess_runner_suppresses_console_stream_when_requested(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -199,6 +282,32 @@ class CodexRunnerDiffTests(unittest.TestCase):
             self.assertNotIn(".codette_checkpoint.json", snapshot)
             self.assertNotIn(".codette_events.jsonl", snapshot)
             self.assertNotIn(".codette_ui.log", snapshot)
+
+    def test_snapshot_work_dir_files_ignores_generated_runtime_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "runtime").mkdir()
+            (work_dir / "runtime" / "huge.tar").write_text("ignored", encoding="utf-8")
+            (work_dir / "src").mkdir()
+            (work_dir / "src" / "real.txt").write_text("tracked", encoding="utf-8")
+
+            snapshot = snapshot_work_dir_files(work_dir)
+
+            self.assertIn("src/real.txt", snapshot)
+            self.assertNotIn("runtime/huge.tar", snapshot)
+
+    def test_snapshot_work_dir_files_omits_large_file_content(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            large_path = work_dir / "large.txt"
+            large_path.write_bytes(b"x" * (300 * 1024))
+
+            snapshot = snapshot_work_dir_files(work_dir)
+
+            entry = snapshot["large.txt"]
+            self.assertEqual(entry.size, 300 * 1024)
+            self.assertIsNone(entry.content)
+            self.assertEqual(entry.content_status, "too_large")
 
 
 if __name__ == "__main__":

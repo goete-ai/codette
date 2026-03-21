@@ -21,6 +21,32 @@ from .parsing import (
 )
 from .ui import ToolOutputCollapser, current_ui, err
 
+_SNAPSHOT_MAX_FILE_BYTES = 256 * 1024
+_SNAPSHOT_MAX_TOTAL_BYTES = 64 * 1024 * 1024
+_SNAPSHOT_BINARY_SNIFF_BYTES = 8192
+_SNAPSHOT_IGNORED_TOP_LEVEL_DIR_NAMES = {
+    ".git",
+    ".venv",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".cache",
+    "build",
+    "dist",
+    "runtime",
+}
+_SNAPSHOT_IGNORED_ANYWHERE_DIR_NAMES = {
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".cache",
+    "node_modules",
+    ".venv",
+}
+
 
 @dataclass
 class SessionState:
@@ -44,52 +70,157 @@ class CodexRunner(Protocol):
     ) -> str: ...
 
 
-def snapshot_work_dir_files(work_dir: Path) -> dict[str, bytes]:
-    snapshot: dict[str, bytes] = {}
-    for path in work_dir.rglob("*"):
-        if not path.is_file():
-            continue
+@dataclass(frozen=True)
+class WorkDirFileSnapshot:
+    size: int
+    mtime_ns: int
+    content: bytes | None
+    content_status: str
+
+
+def _should_skip_snapshot_dir(parts: tuple[str, ...]) -> bool:
+    if not parts:
+        return False
+    if parts[0].startswith(".codette"):
+        return True
+    if parts[0] in _SNAPSHOT_IGNORED_TOP_LEVEL_DIR_NAMES:
+        return True
+    return any(part in _SNAPSHOT_IGNORED_ANYWHERE_DIR_NAMES for part in parts)
+
+
+def _should_skip_snapshot_file(parts: tuple[str, ...]) -> bool:
+    if not parts:
+        return False
+    if parts[0].startswith(".codette"):
+        return True
+    return _should_skip_snapshot_dir(parts[:-1])
+
+
+def _capture_file_snapshot(path: Path, *, remaining_budget: int) -> WorkDirFileSnapshot | None:
+    try:
+        stat_result = path.stat()
+    except OSError:
+        return None
+
+    size = int(stat_result.st_size)
+    mtime_ns = int(stat_result.st_mtime_ns)
+    if size > _SNAPSHOT_MAX_FILE_BYTES:
+        return WorkDirFileSnapshot(size=size, mtime_ns=mtime_ns, content=None, content_status="too_large")
+    if remaining_budget <= 0 or size > remaining_budget:
+        return WorkDirFileSnapshot(size=size, mtime_ns=mtime_ns, content=None, content_status="budget_exceeded")
+
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(min(size, _SNAPSHOT_BINARY_SNIFF_BYTES))
+            if b"\x00" in head:
+                return WorkDirFileSnapshot(size=size, mtime_ns=mtime_ns, content=None, content_status="binary")
+            tail = fh.read()
+    except OSError:
+        return WorkDirFileSnapshot(size=size, mtime_ns=mtime_ns, content=None, content_status="read_error")
+
+    return WorkDirFileSnapshot(size=size, mtime_ns=mtime_ns, content=head + tail, content_status="captured")
+
+
+def snapshot_work_dir_files(work_dir: Path) -> dict[str, WorkDirFileSnapshot]:
+    snapshot: dict[str, WorkDirFileSnapshot] = {}
+    remaining_budget = _SNAPSHOT_MAX_TOTAL_BYTES
+    for root, dirnames, filenames in os.walk(work_dir, topdown=True):
+        root_path = Path(root)
         try:
-            rel = path.relative_to(work_dir)
+            rel_root = root_path.relative_to(work_dir)
         except ValueError:
             continue
-        if rel.parts and (rel.parts[0] == ".git" or rel.parts[0].startswith(".codette")):
-            continue
-        rel_path = rel.as_posix()
-        try:
-            snapshot[rel_path] = path.read_bytes()
-        except OSError:
-            continue
+        rel_root_parts = () if rel_root == Path(".") else rel_root.parts
+        dirnames[:] = [
+            name for name in dirnames if not _should_skip_snapshot_dir(rel_root_parts + (name,))
+        ]
+        for filename in filenames:
+            rel_parts = rel_root_parts + (filename,)
+            if _should_skip_snapshot_file(rel_parts):
+                continue
+            rel_path = "/".join(rel_parts)
+            file_path = root_path / filename
+            captured = _capture_file_snapshot(file_path, remaining_budget=remaining_budget)
+            if captured is None:
+                continue
+            snapshot[rel_path] = captured
+            if captured.content is not None:
+                remaining_budget = max(remaining_budget - len(captured.content), 0)
     return snapshot
 
 
-def _is_binary_content(content: bytes | None) -> bool:
-    return content is not None and b"\x00" in content
+def _is_binary_snapshot(snapshot: WorkDirFileSnapshot | None) -> bool:
+    return snapshot is not None and snapshot.content_status == "binary"
 
 
-def build_work_dir_diff(before: dict[str, bytes], after: dict[str, bytes]) -> str:
+def _snapshot_content_diffable(before: WorkDirFileSnapshot | None, after: WorkDirFileSnapshot | None) -> bool:
+    return (
+        (before is None or (before.content is not None and before.content_status == "captured"))
+        and (after is None or (after.content is not None and after.content_status == "captured"))
+    )
+
+
+def _snapshot_changed(before: WorkDirFileSnapshot | None, after: WorkDirFileSnapshot | None) -> bool:
+    if before is None or after is None:
+        return before != after
+    if before.content is not None and after.content is not None:
+        return before.content != after.content
+    return before.size != after.size or before.mtime_ns != after.mtime_ns
+
+
+def _format_omitted_diff_reason(before: WorkDirFileSnapshot | None, after: WorkDirFileSnapshot | None) -> str:
+    if _is_binary_snapshot(before) or _is_binary_snapshot(after):
+        return "Binary files differ"
+
+    statuses = {
+        snapshot.content_status
+        for snapshot in (before, after)
+        if snapshot is not None and snapshot.content_status != "captured"
+    }
+    if "too_large" in statuses:
+        return f"Large file diff omitted (>{_SNAPSHOT_MAX_FILE_BYTES} bytes)"
+    if "budget_exceeded" in statuses:
+        return "Diff omitted (snapshot capture budget exceeded)"
+    if "read_error" in statuses:
+        return "Diff omitted (file could not be read)"
+    return "Diff omitted"
+
+
+def build_work_dir_diff(
+    before: dict[str, WorkDirFileSnapshot],
+    after: dict[str, WorkDirFileSnapshot],
+) -> str:
     lines: list[str] = []
     for rel_path in sorted(set(before) | set(after)):
-        before_bytes = before.get(rel_path)
-        after_bytes = after.get(rel_path)
-        if before_bytes == after_bytes:
+        before_snapshot = before.get(rel_path)
+        after_snapshot = after.get(rel_path)
+        if not _snapshot_changed(before_snapshot, after_snapshot):
             continue
 
-        from_path = f"a/{rel_path}" if before_bytes is not None else "/dev/null"
-        to_path = f"b/{rel_path}" if after_bytes is not None else "/dev/null"
+        from_path = f"a/{rel_path}" if before_snapshot is not None else "/dev/null"
+        to_path = f"b/{rel_path}" if after_snapshot is not None else "/dev/null"
         lines.append(f"diff --git a/{rel_path} b/{rel_path}")
         lines.append(f"--- {from_path}")
         lines.append(f"+++ {to_path}")
 
-        if _is_binary_content(before_bytes) or _is_binary_content(after_bytes):
-            before_size = len(before_bytes) if before_bytes is not None else 0
-            after_size = len(after_bytes) if after_bytes is not None else 0
-            lines.append(f"Binary files differ ({before_size} -> {after_size} bytes)")
+        before_size = before_snapshot.size if before_snapshot is not None else 0
+        after_size = after_snapshot.size if after_snapshot is not None else 0
+        if not _snapshot_content_diffable(before_snapshot, after_snapshot):
+            reason = _format_omitted_diff_reason(before_snapshot, after_snapshot)
+            lines.append(f"{reason} ({before_size} -> {after_size} bytes)")
             lines.append("")
             continue
 
-        before_text = (before_bytes or b"").decode("utf-8", errors="replace").splitlines()
-        after_text = (after_bytes or b"").decode("utf-8", errors="replace").splitlines()
+        before_text = (
+            before_snapshot.content.decode("utf-8", errors="replace").splitlines()
+            if before_snapshot is not None and before_snapshot.content is not None
+            else []
+        )
+        after_text = (
+            after_snapshot.content.decode("utf-8", errors="replace").splitlines()
+            if after_snapshot is not None and after_snapshot.content is not None
+            else []
+        )
         unified = list(
             difflib.unified_diff(
                 before_text,
@@ -279,7 +410,6 @@ class SubprocessCodexRunner:
         stop_controller: StopController,
         verbose: bool,
     ) -> str:
-        snapshot_before = snapshot_work_dir_files(work_dir)
         fd, temp_path = tempfile.mkstemp(prefix="codette_last_msg_", suffix=".txt")
         os.close(fd)
         output_path = Path(temp_path)
@@ -337,11 +467,6 @@ class SubprocessCodexRunner:
 
         if echo_output:
             collapser.finish()
-
-        snapshot_after = snapshot_work_dir_files(work_dir)
-        diff_text = build_work_dir_diff(snapshot_before, snapshot_after)
-        if diff_text and not state.suppress_console_stream:
-            emit_work_dir_diff_inline(diff_text)
 
         stdout_text = "".join(merged_lines)
         if return_code != 0:
