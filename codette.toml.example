@@ -2,7 +2,7 @@
 # Path to codex CLI binary
 binary = "codex"
 # Optional model override
-model = "gpt-5.4"
+model = "gpt-5.5"
 # Optional reasoning effort override passed as:
 # `-c model_reasoning_effort="<value>"`
 # Examples: "low", "medium", "high", "xhigh"
@@ -85,7 +85,16 @@ tool_output_tail_lines = 20
 
 [prompts]
 derive_task_id = """
-Read TODO.md in the current working directory.
+Read TODO.md in the current working directory carefully and directly.
+Identify the first remaining actionable TODO item from the document's actual
+structure and conventions; do not assume the file must use one hard-coded
+markdown shape.
+
+Do not return no_task merely because a quick parser finds no match. Before
+returning no_task, inspect the file contents directly and confirm there are no
+remaining actionable TODO entries. If you write a script, cross-check its result
+against the visible markdown and avoid brittle or non-portable parsing.
+
 Return exactly one token:
 - the task ID of the first TODO listed in the file, or
 - no_task if there are no remaining TODO items.
