@@ -22,7 +22,17 @@ from .codex_runner import (
 from .event_log import EventLogger
 from .guardrails import audit_commit_scope
 from .common import CodetteError, StopAfterTurn, StopController
-from .config import AppConfig, BehaviorConfig, CheckpointConfig, CodexConfig, EventLogConfig, PromptConfig, UiConfig, load_config
+from .config import (
+    AppConfig,
+    BehaviorConfig,
+    CheckpointConfig,
+    CodexConfig,
+    EventLogConfig,
+    PromptConfig,
+    SeriesConfig,
+    UiConfig,
+    load_config,
+)
 from .parsing import (
     format_prompt,
     normalize_single_token,
@@ -50,6 +60,7 @@ __all__ = [
     "CodexConfig",
     "EventLogConfig",
     "PromptConfig",
+    "SeriesConfig",
     "UiConfig",
     "SessionState",
     "StopAfterTurn",

@@ -52,6 +52,10 @@ wip_commit_every_n_turns = 5
 # pass `--tracker-backup` to enable explicit TODO/DONE task-id parsing,
 # duplicate detection, and local move reconciliation safeguards.
 
+[series]
+# Opt in to ask Codex after each completed TODO whether that item finished a series.
+enabled = false
+
 [checkpoint]
 # Persist run progress so interrupted runs can continue without re-deriving task state.
 enabled = true
@@ -142,6 +146,44 @@ wip_commit = """
 Task {task_id} is still in progress after {turn_count} work turns.
 Create a WIP commit for current progress limited to files under the current working directory.
 If there is nothing to commit, reply with a short explanation.
+"""
+
+series_boundary = """
+TODO item {task_id} has just been completed and committed.
+{completed_tasks} TODO item(s) have completed in this run.
+
+Read TODO.md and DONE.md in this working directory. Determine whether completing {task_id} finished a series of related TODO items, such as a numbered/prefixed sequence like X.1 through X.N or any other series convention visible in the tracker files.
+
+Reply with exactly one character:
+y if completing {task_id} finished a series and the series-end prompt should run
+n if this did not finish a series
+No other text.
+"""
+
+series_complete = """
+The TODO series ending with {task_id} has just completed.
+{completed_tasks} TODO item(s) have completed in this run.
+
+Review TODO.md, DONE.md, git diff, and the working tree for integration issues across the completed series.
+Perform any needed cleanup, documentation updates, tests, or follow-up commits.
+If there is nothing to do, reply with a short explanation.
+"""
+
+series_is_done = """
+The TODO series ending with {task_id} has completed, and series-end follow-up work has run.
+Inspect TODO.md, DONE.md, git diff, and the working tree.
+
+Is the series-end follow-up fully complete?
+
+Reply with exactly one character:
+y if the series-end follow-up is fully done
+n if more series-end follow-up is still required
+No other text.
+"""
+
+series_keep_going = """
+The TODO series ending with {task_id} still needs series-end follow-up after {turn_count} work turns.
+Enumerate the remaining follow-up work in the task tracker tool, then implement it. Keep going until the series-end follow-up is complete.
 """
 
 move_to_done = """

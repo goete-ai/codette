@@ -207,6 +207,10 @@ PHASE_WIP_COMMIT = "wip_commit"
 PHASE_KEEP_GOING = "keep_going"
 PHASE_MOVE_TO_DONE = "move_to_done"
 PHASE_COMMIT = "commit"
+PHASE_SERIES_BOUNDARY = "series_boundary"
+PHASE_SERIES_COMPLETE = "series_complete"
+PHASE_SERIES_IS_DONE = "series_is_done"
+PHASE_SERIES_KEEP_GOING = "series_keep_going"
 VALID_PHASES = {
     PHASE_DERIVE,
     PHASE_REQUIRES_TESTS,
@@ -217,7 +221,12 @@ VALID_PHASES = {
     PHASE_KEEP_GOING,
     PHASE_MOVE_TO_DONE,
     PHASE_COMMIT,
+    PHASE_SERIES_BOUNDARY,
+    PHASE_SERIES_COMPLETE,
+    PHASE_SERIES_IS_DONE,
+    PHASE_SERIES_KEEP_GOING,
 }
+PHASES_WITHOUT_TASK_ID = {PHASE_DERIVE}
 
 
 def _save_checkpoint(checkpoint_store: CheckpointStore | None, loop_state: LoopState, session_state: SessionState) -> None:
@@ -268,6 +277,12 @@ def _classify_response(cfg: AppConfig, prompt_type: str, response: str) -> str:
             return "no"
         return "other"
     if prompt_type == "requires_tests":
+        if token in cfg.behavior.yes_values:
+            return "yes"
+        if token in cfg.behavior.no_values:
+            return "no"
+        return "other"
+    if prompt_type in {"series_boundary", "series_is_done"}:
         if token in cfg.behavior.yes_values:
             return "yes"
         if token in cfg.behavior.no_values:
@@ -388,7 +403,7 @@ def run_loop(
     current = loop_state or LoopState()
     if current.phase not in VALID_PHASES:
         raise CodetteError(f"Invalid checkpoint phase: {current.phase!r}")
-    if current.phase != PHASE_DERIVE and not current.current_task_id:
+    if current.phase not in PHASES_WITHOUT_TASK_ID and not current.current_task_id:
         raise CodetteError(f"Invalid checkpoint: phase {current.phase!r} requires current_task_id")
     if commit_scope_guardrail:
         try:
@@ -398,7 +413,7 @@ def run_loop(
             return 1
 
     while True:
-        if max_tasks and current.completed_tasks >= max_tasks:
+        if current.phase == PHASE_DERIVE and max_tasks and current.completed_tasks >= max_tasks:
             out(f"Reached --max-tasks={max_tasks}; stopping.", level="muted")
             break
 
@@ -472,6 +487,129 @@ def run_loop(
                 continue
 
             task_id = _task_id_or_error(current)
+
+            if current.phase == PHASE_SERIES_BOUNDARY:
+                if not cfg.series.enabled:
+                    current.current_task_id = None
+                    current.phase = PHASE_DERIVE
+                    current.work_turn_count = 1
+                    _save_checkpoint(checkpoint_store, current, state)
+                    continue
+                answer = _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(
+                        cfg.prompts.series_boundary,
+                        task_id=task_id,
+                        completed_tasks=current.completed_tasks,
+                    ),
+                    prompt_type=PHASE_SERIES_BOUNDARY,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                token = normalize_single_token(answer)
+                if token in cfg.behavior.yes_values:
+                    out(f"Completed TODO series ending with: {task_id}", level="success")
+                    current.phase = PHASE_SERIES_COMPLETE
+                elif token in cfg.behavior.no_values:
+                    current.current_task_id = None
+                    current.phase = PHASE_DERIVE
+                    current.work_turn_count = 1
+                else:
+                    raise CodetteError(
+                        f"Unexpected series_boundary answer for task {task_id!r}: {answer!r}. "
+                        f"Expected one of {sorted(cfg.behavior.yes_values | cfg.behavior.no_values)}"
+                    )
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            if current.phase == PHASE_SERIES_COMPLETE:
+                _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(
+                        cfg.prompts.series_complete,
+                        task_id=task_id,
+                        completed_tasks=current.completed_tasks,
+                    ),
+                    prompt_type=PHASE_SERIES_COMPLETE,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                current.phase = PHASE_SERIES_IS_DONE
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            if current.phase == PHASE_SERIES_IS_DONE:
+                if current.work_turn_count > cfg.behavior.max_keep_going:
+                    raise CodetteError(
+                        f"Series ending with task {task_id!r} did not reach a yes answer after "
+                        f"{cfg.behavior.max_keep_going} keep-going attempts"
+                    )
+                answer = _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(cfg.prompts.series_is_done, task_id=task_id),
+                    prompt_type=PHASE_SERIES_IS_DONE,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                token = normalize_single_token(answer)
+                if token in cfg.behavior.yes_values:
+                    current.current_task_id = None
+                    current.phase = PHASE_DERIVE
+                    current.work_turn_count = 1
+                elif token in cfg.behavior.no_values:
+                    current.phase = PHASE_SERIES_KEEP_GOING
+                else:
+                    raise CodetteError(
+                        f"Unexpected series_is_done answer for task {task_id!r}: {answer!r}. "
+                        f"Expected one of {sorted(cfg.behavior.yes_values | cfg.behavior.no_values)}"
+                    )
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            if current.phase == PHASE_SERIES_KEEP_GOING:
+                _run_turn_logged(
+                    cfg,
+                    work_dir,
+                    state,
+                    stop_controller,
+                    runner,
+                    prompt=format_prompt(
+                        cfg.prompts.series_keep_going,
+                        task_id=task_id,
+                        turn_count=current.work_turn_count,
+                    ),
+                    prompt_type=PHASE_SERIES_KEEP_GOING,
+                    task_id=task_id,
+                    phase=current.phase,
+                    verbose=verbose,
+                    loop_state=current,
+                    event_logger=event_logger,
+                )
+                current.work_turn_count += 1
+                current.phase = PHASE_SERIES_IS_DONE
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
 
             if current.phase == PHASE_REQUIRES_TESTS:
                 task_line = _task_line_text(work_dir, task_id)
@@ -660,8 +798,11 @@ def run_loop(
                 )
                 current.completed_tasks += 1
                 out(f"Completed task: {task_id}", level="success")
-                current.current_task_id = None
-                current.phase = PHASE_DERIVE
+                if cfg.series.enabled:
+                    current.phase = PHASE_SERIES_BOUNDARY
+                else:
+                    current.current_task_id = None
+                    current.phase = PHASE_DERIVE
                 current.work_turn_count = 1
                 _save_checkpoint(checkpoint_store, current, state)
                 continue

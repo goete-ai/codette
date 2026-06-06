@@ -29,6 +29,9 @@ class ConfigAndBaselineTests(unittest.TestCase):
                     max_keep_going = 7
                     wip_commit_every_n_turns = 3
 
+                    [series]
+                    enabled = true
+
                     [checkpoint]
                     enabled = true
                     file = "state/codette-checkpoint.json"
@@ -53,6 +56,10 @@ class ConfigAndBaselineTests(unittest.TestCase):
                     keep_going = "keep_going {task_id}"
                     move_to_done = "move {task_id}"
                     commit = "commit {task_id}"
+                    series_boundary = "series_boundary {task_id} {completed_tasks}"
+                    series_complete = "series_complete {task_id} {completed_tasks}"
+                    series_is_done = "series_is_done {task_id}"
+                    series_keep_going = "series_keep_going {task_id} {turn_count}"
                     """
                 ).strip()
             )
@@ -68,7 +75,12 @@ class ConfigAndBaselineTests(unittest.TestCase):
             self.assertFalse(cfg.codex.mock_strict)
             self.assertEqual(cfg.behavior.max_keep_going, 7)
             self.assertEqual(cfg.behavior.wip_commit_every_n_turns, 3)
+            self.assertTrue(cfg.series.enabled)
             self.assertIn("{turn_count}", cfg.prompts.wip_commit)
+            self.assertIn("{completed_tasks}", cfg.prompts.series_boundary)
+            self.assertIn("{completed_tasks}", cfg.prompts.series_complete)
+            self.assertIn("{task_id}", cfg.prompts.series_is_done)
+            self.assertIn("{turn_count}", cfg.prompts.series_keep_going)
             self.assertIn("{task_text}", cfg.prompts.requires_tests)
             self.assertIn("{task_id}", cfg.prompts.initial_no_tests)
             self.assertTrue(cfg.checkpoint.enabled)
@@ -160,7 +172,6 @@ class ConfigAndBaselineTests(unittest.TestCase):
             )
             with self.assertRaises(BurnDownError):
                 load_config(cfg_path)
-
 
 if __name__ == "__main__":
     unittest.main()

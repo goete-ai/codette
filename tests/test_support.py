@@ -15,6 +15,7 @@ from codette.burn_down import (  # noqa: E402
     CodexConfig,
     EventLogConfig,
     PromptConfig,
+    SeriesConfig,
     UiConfig,
 )
 
@@ -44,6 +45,9 @@ def make_config(**overrides):
         stop_on_task_error=True,
         wip_commit_every_n_turns=0,
     )
+    series_defaults = dict(
+        enabled=False,
+    )
     prompt_defaults = dict(
         derive_task_id="derive",
         initial="initial {task_id}",
@@ -54,6 +58,10 @@ def make_config(**overrides):
         move_to_done="move_to_done {task_id}",
         commit="commit {task_id}",
         wip_commit="wip {task_id} {turn_count}",
+        series_boundary="series_boundary {task_id} {completed_tasks}",
+        series_complete="series_complete {task_id} {completed_tasks}",
+        series_is_done="series_is_done {task_id}",
+        series_keep_going="series_keep_going {task_id} {turn_count}",
     )
     checkpoint_defaults = dict(
         enabled=True,
@@ -75,6 +83,7 @@ def make_config(**overrides):
 
     codex_over = overrides.get("codex", {})
     behavior_over = overrides.get("behavior", {})
+    series_over = overrides.get("series", {})
     prompts_over = overrides.get("prompts", {})
     checkpoint_over = overrides.get("checkpoint", {})
     event_log_over = overrides.get("event_log", {})
@@ -82,8 +91,17 @@ def make_config(**overrides):
 
     codex = CodexConfig(**(codex_defaults | codex_over))
     behavior = BehaviorConfig(**(behavior_defaults | behavior_over))
+    series = SeriesConfig(**(series_defaults | series_over))
     prompts = PromptConfig(**(prompt_defaults | prompts_over))
     checkpoint = CheckpointConfig(**(checkpoint_defaults | checkpoint_over))
     event_log = EventLogConfig(**(event_log_defaults | event_log_over))
     ui = UiConfig(**(ui_defaults | ui_over))
-    return AppConfig(codex=codex, behavior=behavior, prompts=prompts, checkpoint=checkpoint, event_log=event_log, ui=ui)
+    return AppConfig(
+        codex=codex,
+        behavior=behavior,
+        series=series,
+        prompts=prompts,
+        checkpoint=checkpoint,
+        event_log=event_log,
+        ui=ui,
+    )

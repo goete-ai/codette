@@ -41,6 +41,11 @@ class BehaviorConfig:
 
 
 @dataclass
+class SeriesConfig:
+    enabled: bool
+
+
+@dataclass
 class PromptConfig:
     derive_task_id: str
     initial: str
@@ -49,6 +54,38 @@ class PromptConfig:
     move_to_done: str
     commit: str
     wip_commit: str
+    series_boundary: str = (
+        "TODO item {task_id} has just been completed and committed.\n"
+        "{completed_tasks} TODO item(s) have completed in this run.\n\n"
+        "Read TODO.md and DONE.md in the current working directory. Determine whether completing {task_id} "
+        "finished a series of related TODO items, such as a numbered/prefixed sequence like X.1 through X.N "
+        "or any other series convention visible in the tracker files.\n\n"
+        "Reply with exactly one character:\n"
+        "y if completing {task_id} finished a series and the series-end prompt should run\n"
+        "n if this did not finish a series\n"
+        "No other text."
+    )
+    series_complete: str = (
+        "The TODO series ending with {task_id} has just completed.\n"
+        "{completed_tasks} TODO item(s) have completed in this run.\n\n"
+        "Review TODO.md, DONE.md, git diff, and the working tree for integration issues across the "
+        "completed series. Perform any needed cleanup, documentation updates, tests, or follow-up commits.\n"
+        "If there is nothing to do, reply with a short explanation."
+    )
+    series_is_done: str = (
+        "The TODO series ending with {task_id} has completed, and series-end follow-up work has run.\n"
+        "Inspect TODO.md, DONE.md, git diff, and the working tree.\n\n"
+        "Is the series-end follow-up fully complete?\n\n"
+        "Reply with exactly one character:\n"
+        "y if the series-end follow-up is fully done\n"
+        "n if more series-end follow-up is still required\n"
+        "No other text."
+    )
+    series_keep_going: str = (
+        "The TODO series ending with {task_id} still needs series-end follow-up after {turn_count} work turns.\n"
+        "Enumerate the remaining follow-up work in the task tracker tool, then implement it. "
+        "Keep going until the series-end follow-up is complete."
+    )
     requires_tests: str = (
         "TODO item {task_id} includes optional testing guidance.\n"
         "Task text:\n"
@@ -70,6 +107,7 @@ class PromptConfig:
 class AppConfig:
     codex: CodexConfig
     behavior: BehaviorConfig
+    series: SeriesConfig
     prompts: PromptConfig
     checkpoint: CheckpointConfig
     event_log: EventLogConfig
@@ -121,6 +159,7 @@ def load_config(path: Path) -> AppConfig:
     codex_raw = raw.get("codex", {})
     prompts_raw = raw.get("prompts", {})
     behavior_raw = raw.get("behavior", {})
+    series_raw = raw.get("series", {})
     checkpoint_raw = raw.get("checkpoint", {})
     event_log_raw = raw.get("event_log", {})
     ui_raw = raw.get("ui", {})
@@ -184,6 +223,10 @@ def load_config(path: Path) -> AppConfig:
     if behavior.wip_commit_every_n_turns < 0:
         raise CodetteError("behavior.wip_commit_every_n_turns must be >= 0")
 
+    series = SeriesConfig(
+        enabled=bool(series_raw.get("enabled", False)),
+    )
+
     prompts = PromptConfig(
         derive_task_id=str(prompts_raw["derive_task_id"]),
         initial=str(prompts_raw["initial"]),
@@ -202,6 +245,10 @@ def load_config(path: Path) -> AppConfig:
                 ),
             )
         ),
+        series_boundary=str(prompts_raw.get("series_boundary", PromptConfig.series_boundary)),
+        series_complete=str(prompts_raw.get("series_complete", PromptConfig.series_complete)),
+        series_is_done=str(prompts_raw.get("series_is_done", PromptConfig.series_is_done)),
+        series_keep_going=str(prompts_raw.get("series_keep_going", PromptConfig.series_keep_going)),
         requires_tests=str(prompts_raw.get("requires_tests", PromptConfig.requires_tests)),
         initial_no_tests=str(prompts_raw.get("initial_no_tests", PromptConfig.initial_no_tests)),
     )
@@ -234,6 +281,7 @@ def load_config(path: Path) -> AppConfig:
     return AppConfig(
         codex=codex,
         behavior=behavior,
+        series=series,
         prompts=prompts,
         checkpoint=checkpoint,
         event_log=event_log,

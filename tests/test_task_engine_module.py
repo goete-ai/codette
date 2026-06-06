@@ -11,7 +11,7 @@ from test_support import make_config
 from codette.codex_runner import SessionState
 from codette.common import BurnDownError
 from codette.common import StopController
-from codette.task_engine import derive_task_id, process_task, run_loop
+from codette.task_engine import LoopState, derive_task_id, process_task, run_loop
 
 
 class SequenceRunner:
@@ -224,6 +224,102 @@ class TaskEngineModuleTests(unittest.TestCase):
             self.assertNotIn("initial BAD-TASK", runner.prompts)
             self.assertNotIn("TASK-1", (work_dir / "TODO.md").read_text())
             self.assertIn("TASK-1", (work_dir / "DONE.md").read_text())
+
+    def test_run_loop_runs_series_prompt_until_series_done(self) -> None:
+        cfg = make_config(series={"enabled": True})
+        runner = SequenceRunner(
+            [
+                "TASK-1",
+                "started",
+                "y",
+                "moved",
+                "committed",
+                "n",
+                "TASK-2",
+                "started",
+                "y",
+                "moved",
+                "committed",
+                "y",
+                "series-started",
+                "n",
+                "series-continued",
+                "y",
+            ]
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "TODO.md").write_text("# TODO\n")
+            (work_dir / "DONE.md").write_text("# Done\n")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = run_loop(
+                    cfg,
+                    work_dir,
+                    SessionState(),
+                    StopController(),
+                    runner,
+                    max_tasks=2,
+                    verbose=False,
+                )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(
+            runner.prompts,
+            [
+                "derive",
+                "initial TASK-1",
+                "is_done TASK-1",
+                "move_to_done TASK-1",
+                "commit TASK-1",
+                "series_boundary TASK-1 1",
+                "derive",
+                "initial TASK-2",
+                "is_done TASK-2",
+                "move_to_done TASK-2",
+                "commit TASK-2",
+                "series_boundary TASK-2 2",
+                "series_complete TASK-2 2",
+                "series_is_done TASK-2",
+                "series_keep_going TASK-2 1",
+                "series_is_done TASK-2",
+            ],
+        )
+        self.assertIn("Completed TODO series ending with: TASK-2", out.getvalue())
+        self.assertIn("Reached --max-tasks=2", out.getvalue())
+
+    def test_run_loop_resumes_series_keep_going_before_max_tasks_stop(self) -> None:
+        cfg = make_config(series={"enabled": True})
+        runner = SequenceRunner(["series-continued", "y"])
+
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "TODO.md").write_text("# TODO\n")
+            (work_dir / "DONE.md").write_text("# Done\n")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = run_loop(
+                    cfg,
+                    work_dir,
+                    SessionState(),
+                    StopController(),
+                    runner,
+                    max_tasks=2,
+                    verbose=False,
+                    loop_state=LoopState(
+                        current_task_id="TASK-2",
+                        phase="series_keep_going",
+                        work_turn_count=2,
+                        completed_tasks=2,
+                    ),
+                )
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(runner.prompts, ["series_keep_going TASK-2 2", "series_is_done TASK-2"])
+        self.assertIn("Reached --max-tasks=2", out.getvalue())
 
 
 if __name__ == "__main__":

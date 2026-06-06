@@ -30,8 +30,10 @@
 6. Optionally asks Codex to create periodic WIP commits every N work turns.
 7. When done, asks Codex to move the item from `TODO.md` to `DONE.md`.
 8. Asks Codex to create a commit scoped to files under that working directory.
+9. Optionally asks Codex whether the completed item ended a TODO series.
+10. If a series ended, runs a series-end prompt and loops with series `is_done`/`keep_going` prompts until Codex reports the series follow-up is done.
 
-All prompts are configurable in TOML. Most prompt templates support `{task_id}`; `prompts.requires_tests` also supports `{task_text}`.
+All prompts are configurable in TOML. Most prompt templates support `{task_id}`; `prompts.requires_tests` also supports `{task_text}`. `prompts.series_boundary` and `prompts.series_complete` also support `{completed_tasks}`; `prompts.series_keep_going` also supports `{turn_count}`.
 
 ## Setup
 
@@ -168,6 +170,7 @@ Integration-style tests also run against temporary git repositories with synthet
   - `codex.initial_session_id = "<session-id>"` (or `codex.resume_last_session = true`)
 - You can override the configured session id per run with `--session-id <id>`.
 - To enable periodic WIP commits, set `behavior.wip_commit_every_n_turns > 0` and customize `prompts.wip_commit`.
+- To enable Codex-detected TODO series hooks, set `series.enabled = true` and customize `prompts.series_boundary`, `prompts.series_complete`, `prompts.series_is_done`, and `prompts.series_keep_going`.
 - If a TODO item includes freeform no-test guidance (for example "no tests", "skip tests", "do not run tests"), Codette asks `prompts.requires_tests` and branches to `prompts.initial` or `prompts.initial_no_tests`.
 - Checkpointing is enabled by default and stores progress in `<work-dir>/.codette_checkpoint.json` unless overridden.
 - Checkpoints include current task id, phase, work-turn counters, and codex session/mock indices for deterministic resume.
