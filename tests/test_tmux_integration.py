@@ -134,17 +134,26 @@ def _write_fake_codex_binary(
             else:
                 response = "ok"
 
+            def emit_item(item):
+                print(json.dumps({{"type": "item.completed", "item": item}}))
+
+            print(json.dumps({{"type": "thread.started", "thread_id": "fake-thread"}}))
             if prompt.startswith("initial "):
                 if {initial_delay_seconds!r} > 0:
                     time.sleep({initial_delay_seconds!r})
                 if {emit_non_tool_sandwich!r}:
-                    print("NONTOOL preface line")
-                for i in range(1, 121):
-                    print(f"[tool-output] initial line {{i:03d}}")
+                    emit_item({{"type": "agent_message", "text": "NONTOOL preface line"}})
+                tool_output = "\\n".join(
+                    f"[tool-output] initial line {{i:03d}}" for i in range(1, 121)
+                )
+                emit_item({{"type": "command_execution", "aggregated_output": tool_output}})
                 if {emit_non_tool_sandwich!r}:
-                    print("NONTOOL trailer line")
+                    emit_item({{"type": "agent_message", "text": "NONTOOL trailer line"}})
             else:
-                print(f"[tool-output] {{prompt}}")
+                emit_item(
+                    {{"type": "command_execution", "aggregated_output": f"[tool-output] {{prompt}}"}}
+                )
+            emit_item({{"type": "agent_message", "text": response}})
 
             state_path.write_text(json.dumps(state), encoding="utf-8")
             output_path.write_text(response, encoding="utf-8")
@@ -158,7 +167,7 @@ def _write_fake_codex_binary(
 @unittest.skipUnless(_has_tmux(), "tmux is required for tmux integration tests")
 @unittest.skipUnless(_has_git(), "git is required for tmux integration tests")
 class TmuxIntegrationTests(unittest.TestCase):
-    def test_folded_output_in_tmux_hides_middle_and_tail_when_tail_zero(self) -> None:
+    def test_tool_output_is_not_echoed_in_tmux(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             work_dir = root / "work"
@@ -246,14 +255,10 @@ class TmuxIntegrationTests(unittest.TestCase):
                     timeout_seconds=30.0,
                 )
 
-                self.assertIn("... output folded (showing first 2 lines, last 0 lines) ...", pane)
-                self.assertIn("... 118 lines hidden ...", pane)
-                self.assertIn("[tool-output] initial line 001", pane)
-                self.assertIn("[tool-output] initial line 002", pane)
-                self.assertNotIn("[tool-output] initial line 003", pane)
-                self.assertNotIn("[tool-output] initial line 120", pane)
+                self.assertNotIn("output folded", pane)
+                self.assertNotIn("[tool-output]", pane)
 
-    def test_folding_in_tmux_does_not_swallow_non_tool_lines(self) -> None:
+    def test_tool_output_suppression_keeps_agent_messages(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             work_dir = root / "work"
@@ -341,9 +346,8 @@ class TmuxIntegrationTests(unittest.TestCase):
                     timeout_seconds=30.0,
                 )
 
-                self.assertIn("... output folded (showing first 2 lines, last 0 lines) ...", pane)
-                self.assertIn("[tool-output] initial line 001", pane)
-                self.assertIn("[tool-output] initial line 002", pane)
+                self.assertNotIn("output folded", pane)
+                self.assertNotIn("[tool-output]", pane)
                 self.assertIn("NONTOOL preface line", pane)
                 self.assertIn("NONTOOL trailer line", pane)
 

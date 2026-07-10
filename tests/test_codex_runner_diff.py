@@ -37,7 +37,16 @@ class _FakePopen:
         output_path = Path(self._cmd[output_arg_idx])
         output_path.write_text("assistant final", encoding="utf-8")
         (self._cwd / "tracked.txt").write_text("after\n", encoding="utf-8")
-        self.stdout = iter(["codex output line\n"])
+        self.stdout = iter(
+            [
+                '{"type":"thread.started","thread_id":"thread-1"}\n',
+                (
+                    '{"type":"item.completed","item":{"type":"command_execution",'
+                    '"aggregated_output":"diff --git a/tracked.txt b/tracked.txt\\n-before\\n+after"}}\n'
+                ),
+                '{"type":"item.completed","item":{"type":"agent_message","text":"assistant final"}}\n',
+            ]
+        )
 
     def __enter__(self) -> "_FakePopen":
         return self
@@ -172,8 +181,9 @@ class CodexRunnerDiffTests(unittest.TestCase):
 
             rendered = stdout.getvalue()
             self.assertEqual(response, "assistant final")
-            self.assertIn("codex output line", rendered)
+            self.assertEqual(rendered, "assistant final\n")
             self.assertNotIn("-- observed file changes --", rendered)
+            self.assertNotIn("diff --git", rendered)
             self.assertNotIn("--- a/tracked.txt", rendered)
             self.assertNotIn("+++ b/tracked.txt", rendered)
             self.assertNotIn("-before", rendered)
@@ -213,8 +223,41 @@ class CodexRunnerDiffTests(unittest.TestCase):
                     )
 
             self.assertEqual(response, "assistant final")
-            self.assertEqual(streamed, ["codex output line\n"])
+            self.assertEqual(streamed, ["assistant final\n"])
             self.assertEqual(stdout.getvalue(), "")
+
+    def test_subprocess_runner_reads_session_id_from_json_transport(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "tracked.txt").write_text("before\n", encoding="utf-8")
+            configure_ui(
+                resolve_ui_config(
+                    UiConfig(
+                        color="never",
+                        transcript_enabled=False,
+                        transcript_file=None,
+                        fold_tool_output=False,
+                        tool_output_head_lines=0,
+                        tool_output_tail_lines=0,
+                    ),
+                    work_dir,
+                )
+            )
+            cfg = make_config(codex={"output_mode": "text", "sticky_session": True})
+            state = SessionState()
+            with patch("codette.codex_runner.subprocess.Popen", _FakePopen):
+                with redirect_stdout(io.StringIO()):
+                    SubprocessCodexRunner().run(
+                        cfg.codex,
+                        work_dir,
+                        "prompt",
+                        state,
+                        StopController(),
+                        verbose=False,
+                    )
+
+            self.assertEqual(state.session_id, "thread-1")
+            self.assertTrue(state.consumed_initial_resume)
 
     def test_subprocess_runner_writes_message_only_transcript_by_default(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -251,7 +294,7 @@ class CodexRunnerDiffTests(unittest.TestCase):
             self.assertEqual(response, "assistant final")
             text = transcript.read_text(encoding="utf-8")
             self.assertIn("[stdout] [info] assistant final", text)
-            self.assertNotIn("codex output line", text)
+            self.assertNotIn("diff --git", text)
             self.assertNotIn("-- observed file changes --", text)
             self.assertNotIn("--- a/tracked.txt", text)
             self.assertNotIn("+++ b/tracked.txt", text)

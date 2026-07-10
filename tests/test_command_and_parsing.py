@@ -55,6 +55,7 @@ class CommandAndParsingTests(unittest.TestCase):
 
         self.assertEqual(cmd[:4], ["codex", "exec", "--output-last-message", "/tmp/msg.txt"])
         self.assertIn("resume", cmd)
+        self.assertIn("--json", cmd)
         self.assertIn("1234", cmd)
         self.assertIn("--dangerously-bypass-approvals-and-sandbox", cmd)
         self.assertNotIn("-C", cmd)
@@ -76,6 +77,7 @@ class CommandAndParsingTests(unittest.TestCase):
         json_out = "\n".join(
             [
                 '{"type":"thread.started","thread_id":"abc"}',
+                '{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"diff --git a/x b/x"}}',
                 '{"type":"item.completed","item":{"type":"agent_message","text":"first"}}',
                 '{"type":"item.completed","item":{"type":"agent_message","text":"second"}}',
             ]

@@ -7,6 +7,26 @@ from typing import Any
 from .common import CodetteError
 
 
+def parse_codex_json_event(line: str) -> tuple[str | None, str | None]:
+    try:
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        return None, None
+    if not isinstance(event, dict):
+        return None, None
+
+    if event.get("type") == "thread.started":
+        candidate = event.get("thread_id")
+        return (str(candidate) if candidate else None), None
+
+    if event.get("type") != "item.completed":
+        return None, None
+    item = event.get("item", {})
+    if not isinstance(item, dict) or item.get("type") != "agent_message":
+        return None, None
+    return None, str(item.get("text", "")).strip()
+
+
 def parse_session_id_from_text_output(stdout: str) -> str | None:
     match = re.search(r"^session id:\s*(\S+)\s*$", stdout, flags=re.IGNORECASE | re.MULTILINE)
     if match:
@@ -17,19 +37,9 @@ def parse_session_id_from_text_output(stdout: str) -> str | None:
 def parse_codex_json_output(stdout: str) -> str | None:
     thread_id: str | None = None
     for line in stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-
-        if event.get("type") == "thread.started":
-            candidate = event.get("thread_id")
-            if candidate:
-                thread_id = str(candidate)
-            continue
+        candidate, _message = parse_codex_json_event(line)
+        if candidate:
+            thread_id = candidate
 
     return thread_id
 
@@ -37,18 +47,9 @@ def parse_codex_json_output(stdout: str) -> str | None:
 def parse_final_message_from_json_output(stdout: str) -> str | None:
     final_message: str | None = None
     for line in stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if event.get("type") != "item.completed":
-            continue
-        item = event.get("item", {})
-        if item.get("type") == "agent_message":
-            final_message = str(item.get("text", "")).strip()
+        _thread_id, message = parse_codex_json_event(line)
+        if message is not None:
+            final_message = message
     return final_message
 
 

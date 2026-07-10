@@ -13,13 +13,8 @@ from typing import Callable, Protocol
 
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import CodexConfig
-from .parsing import (
-    parse_codex_json_output,
-    parse_final_message_from_json_output,
-    parse_final_message_from_text_output,
-    parse_session_id_from_text_output,
-)
-from .ui import ToolOutputCollapser, current_ui, err
+from .parsing import parse_codex_json_event
+from .ui import current_ui, err
 
 _SNAPSHOT_MAX_FILE_BYTES = 256 * 1024
 _SNAPSHOT_MAX_TOTAL_BYTES = 64 * 1024 * 1024
@@ -276,13 +271,9 @@ def build_codex_command(
 
     cmd = [codex.binary, "exec", "--output-last-message", str(output_last_message_path)]
     if use_resume:
-        cmd.append("resume")
-        if codex.output_mode == "json":
-            cmd.append("--json")
+        cmd.extend(["resume", "--json"])
     else:
-        cmd.extend(["-C", str(work_dir)])
-        if codex.output_mode == "json":
-            cmd.append("--json")
+        cmd.extend(["-C", str(work_dir), "--json"])
     if codex.model:
         cmd.extend(["--model", codex.model])
     if codex.model_reasoning_effort:
@@ -418,19 +409,35 @@ class SubprocessCodexRunner:
             err(f"$ {' '.join(shlex.quote(c) for c in cmd)}", level="muted")
             err(f"Prompt:\n{prompt}\n", level="muted")
 
-        echo_output = codex.output_mode == "text"
-        merged_lines: list[str] = []
+        stream_messages = codex.output_mode == "text"
+        error_tail = ""
+        streamed_thread_id: str | None = None
+        last_agent_message: str | None = None
         return_code: int
         ui_cfg = current_ui().cfg
-        transcript_has_raw_stream = echo_output and ui_cfg.transcript_capture_mode == "full" and not state.suppress_console_stream
-        def new_collapser() -> ToolOutputCollapser:
-            return ToolOutputCollapser(
-                enabled=echo_output and ui_cfg.fold_tool_output,
-                head_lines=ui_cfg.tool_output_head_lines,
-                tail_lines=ui_cfg.tool_output_tail_lines,
+        transcript_has_raw_stream = (
+            stream_messages
+            and ui_cfg.transcript_capture_mode == "full"
+            and not state.suppress_console_stream
+        )
+
+        def emit_agent_message(message: str) -> None:
+            rendered = message.strip()
+            if not rendered or not stream_messages:
+                return
+            callback_text = rendered + "\n"
+            if state.live_output_callback is not None:
+                state.live_output_callback(callback_text)
+            if state.suppress_console_stream:
+                return
+            current_ui().emit(
+                rendered,
+                stream=sys.stdout,
+                level="info",
+                raw=True,
+                transcript_role="raw_output",
             )
 
-        collapser = new_collapser()
         try:
             with subprocess.Popen(
                 cmd,
@@ -442,60 +449,37 @@ class SubprocessCodexRunner:
             ) as proc:
                 assert proc.stdout is not None
                 for line in proc.stdout:
-                    merged_lines.append(line)
-                    if echo_output:
-                        if state.live_output_callback is not None:
-                            state.live_output_callback(line)
-                        if state.suppress_console_stream:
-                            continue
-                        if line.startswith("[tool-output]"):
-                            collapser.push(line)
-                        else:
-                            collapser.finish()
-                            collapser = new_collapser()
-                            current_ui().emit(
-                                line,
-                                stream=sys.stdout,
-                                level="info",
-                                end="",
-                                raw=True,
-                                transcript_role="raw_output",
-                            )
+                    error_tail = (error_tail + line)[-262_144:]
+                    thread_id, agent_message = parse_codex_json_event(line)
+                    if thread_id:
+                        streamed_thread_id = thread_id
+                    if agent_message is not None:
+                        last_agent_message = agent_message
+                        emit_agent_message(agent_message)
                 return_code = proc.wait()
         except KeyboardInterrupt:
             raise
 
-        if echo_output:
-            collapser.finish()
-
-        stdout_text = "".join(merged_lines)
         if return_code != 0:
             output_path.unlink(missing_ok=True)
-            err_msg = stdout_text.strip() or "unknown error"
+            err_msg = error_tail.strip() or "unknown error"
             raise CodetteError(f"codex exec failed ({return_code}): {err_msg}")
 
         if codex.sticky_session:
-            thread_id: str | None = None
-            if codex.output_mode == "json":
-                thread_id = parse_codex_json_output(stdout_text)
-            else:
-                thread_id = parse_session_id_from_text_output(stdout_text)
-            if thread_id:
-                state.session_id = thread_id
+            if streamed_thread_id:
+                state.session_id = streamed_thread_id
             state.consumed_initial_resume = True
 
         if output_path.exists():
             message = output_path.read_text().strip()
         else:
-            if codex.output_mode == "json":
-                parsed = parse_final_message_from_json_output(stdout_text)
-            else:
-                parsed = parse_final_message_from_text_output(stdout_text)
-            if not parsed:
+            if not last_agent_message:
                 raise CodetteError("Could not read final assistant message from output file or parse command output")
-            message = parsed
+            message = last_agent_message
         output_path.unlink(missing_ok=True)
 
+        if message.strip() != (last_agent_message or "").strip():
+            emit_agent_message(message)
         if not transcript_has_raw_stream:
             current_ui().capture_assistant_message(message)
         if stop_controller.requested:

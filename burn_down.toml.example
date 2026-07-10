@@ -14,8 +14,9 @@ model_reasoning_effort = "xhigh"
 # mock_log_file = "tmp/mock_codex_log.jsonl"
 mock_strict = true
 # Output mode:
-# - "json": machine-parsed events (default/recommended)
-# - "text": interactive-style transcript printed live
+# - "json": machine-parsed execution without live assistant messages
+# - "text": stream assistant messages live; tool calls and command output stay hidden
+# Codette uses Codex's JSONL transport for both modes.
 output_mode = "text"
 
 # Extra args passed to every `codex exec` call.
@@ -80,7 +81,7 @@ transcript_enabled = true
 # transcript_file = "tmp/codette_ui.log"
 # Transcript capture mode:
 # - "messages": keep codette status lines and final assistant messages only
-# - "full": mirror raw console output, including tool chatter and inline diffs
+# - "full": also retain streamed assistant updates
 transcript_capture_mode = "messages"
 # Collapse large tool output by showing only first/last lines.
 fold_tool_output = true

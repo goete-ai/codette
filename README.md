@@ -147,13 +147,12 @@ Integration-style tests also run against temporary git repositories with synthet
 - If `DONE.md` is missing, the script creates it.
 - The script reads Codex's final response via `--output-last-message`, so both JSON and text output modes work.
 - UI transcript output defaults to `<work-dir>/.codette_ui.log` and captures codette status lines plus final assistant messages by default.
-- Set `ui.transcript_capture_mode = "full"` if you want the transcript to mirror raw console output, including tool chatter.
+- Set `ui.transcript_capture_mode = "full"` to retain streamed assistant updates in addition to final messages.
 - Use `--ui-transcript-file` to place transcript logs elsewhere, or `--no-ui-transcript` to disable transcript files.
 - Use `--ui-color auto|always|never` for terminal colorization control.
-- Large tool output is folded by default (first/last lines with hidden-line summary); use `--ui-expand-tool-output` for full output.
-- Set `--ui-tool-output-tail-lines 0` to hide all trailing folded output lines (head-only folding with hidden-line summary).
-- Tool-output blank lines are preserved in console output and UI transcripts (newline-only lines are not collapsed).
-- Set `codex.output_mode = "text"` to print interactive-style Codex output live (non-JSON mode).
+- Codette always uses Codex's JSONL transport so assistant messages can be separated from tool calls and command output.
+- Set `codex.output_mode = "text"` to stream assistant messages live; tool calls and their output are not echoed.
+- Set `codex.output_mode = "json"` to suppress live assistant messages while retaining machine-parsed execution.
 - Inline file-diff observation is currently disabled.
 - Normal/Visual modes support `d` to toggle a diff-only (`file_diff`) filter and then restore the prior filter state when `file_diff` events are present.
 - Press `Ctrl-C` once to stop after the current turn completes (or before the next turn starts if idle between turns); press `Ctrl-C` again to stop immediately.
