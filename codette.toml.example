@@ -2,11 +2,11 @@
 # Path to codex CLI binary
 binary = "codex"
 # Optional model override
-model = "gpt-5.5"
+model = "gpt-5.6-sol"
 # Optional reasoning effort override passed as:
 # `-c model_reasoning_effort="<value>"`
 # Examples: "low", "medium", "high", "xhigh"
-model_reasoning_effort = "xhigh"
+model_reasoning_effort = "ultra"
 # Optional local mock mode for tests (skips real codex invocation):
 # - Supports JSON list, JSON object {"responses":[...]} or plain text (one response per line).
 # - Relative paths are resolved from this config file's directory.
