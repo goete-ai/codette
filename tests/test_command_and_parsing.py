@@ -18,7 +18,13 @@ from codette.burn_down import (
 
 class CommandAndParsingTests(unittest.TestCase):
     def test_non_resume_command_places_output_last_message_before_prompt(self) -> None:
-        cfg = make_config(codex={"model": "gpt-5.3-codex", "model_reasoning_effort": "low"})
+        cfg = make_config(
+            codex={
+                "model": "gpt-5.3-codex",
+                "model_reasoning_effort": "low",
+                "extra_args": ["-c", 'service_tier="fast"'],
+            }
+        )
         cmd = build_codex_command(
             cfg.codex,
             Path("/repo/work"),
@@ -34,6 +40,11 @@ class CommandAndParsingTests(unittest.TestCase):
         self.assertIn("--model", cmd)
         self.assertIn("gpt-5.3-codex", cmd)
         self.assertIn('model_reasoning_effort="low"', cmd)
+        service_tier_index = cmd.index('service_tier="fast"')
+        self.assertEqual(
+            cmd[service_tier_index - 1 : service_tier_index + 1],
+            ["-c", 'service_tier="fast"'],
+        )
         self.assertEqual(cmd[-1], "hello")
 
     def test_resume_command_uses_exec_level_output_last_message(self) -> None:
@@ -43,6 +54,7 @@ class CommandAndParsingTests(unittest.TestCase):
                 "initial_session_id": "1234",
                 "dangerously_bypass_approvals_and_sandbox": True,
                 "output_mode": "text",
+                "extra_args": ["-c", 'service_tier="ultrafast"'],
             }
         )
         cmd = build_codex_command(
@@ -58,6 +70,11 @@ class CommandAndParsingTests(unittest.TestCase):
         self.assertIn("--json", cmd)
         self.assertIn("1234", cmd)
         self.assertIn("--dangerously-bypass-approvals-and-sandbox", cmd)
+        service_tier_index = cmd.index('service_tier="ultrafast"')
+        self.assertEqual(
+            cmd[service_tier_index - 1 : service_tier_index + 1],
+            ["-c", 'service_tier="ultrafast"'],
+        )
         self.assertNotIn("-C", cmd)
         self.assertEqual(cmd[-1], "followup")
 

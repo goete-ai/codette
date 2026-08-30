@@ -20,6 +20,8 @@ class CliModuleTests(unittest.TestCase):
         self.assertFalse(args.dry_run)
         self.assertFalse(args.tracker_backup)
         self.assertFalse(args.verbose)
+        self.assertFalse(args.fast)
+        self.assertFalse(args.very_fast)
         self.assertIsNone(args.ui_color)
         self.assertIsNone(args.ui_transcript_file)
         self.assertFalse(args.no_ui_transcript)
@@ -80,6 +82,22 @@ class CliModuleTests(unittest.TestCase):
     def test_parse_args_tracker_backup_flag(self) -> None:
         args = parse_args(["--tracker-backup"])
         self.assertTrue(args.tracker_backup)
+
+    def test_speed_flags_add_codex_service_tier_overrides(self) -> None:
+        for flag, service_tier in (("--fast", "fast"), ("--very-fast", "ultrafast")):
+            with self.subTest(flag=flag):
+                cfg = make_config(codex={"extra_args": ["--ephemeral"]})
+                args = parse_args([flag])
+                apply_cli_overrides(cfg, args)
+
+                self.assertEqual(
+                    cfg.codex.extra_args,
+                    ["--ephemeral", "-c", f'service_tier="{service_tier}"'],
+                )
+
+    def test_speed_flags_are_mutually_exclusive(self) -> None:
+        with self.assertRaises(SystemExit):
+            parse_args(["--fast", "--very-fast"])
 
     def test_apply_cli_overrides_can_disable_event_log(self) -> None:
         cfg = make_config()

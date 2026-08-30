@@ -34,6 +34,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Override codex.model_reasoning_effort from config for this run (e.g. low, medium, high, xhigh)",
     )
+    speed_group = parser.add_mutually_exclusive_group()
+    speed_group.add_argument(
+        "--fast",
+        action="store_true",
+        help="Use the Codex Fast service tier for every turn (increased usage)",
+    )
+    speed_group.add_argument(
+        "--very-fast",
+        action="store_true",
+        help="Use the Codex Ultrafast service tier for every turn (requires eligible access and model)",
+    )
     parser.add_argument(
         "--mock-responses-file",
         default=None,
@@ -122,6 +133,10 @@ def apply_cli_overrides(cfg: AppConfig, args: argparse.Namespace) -> None:
         cfg.codex.sticky_session = True
     if args.reasoning_effort:
         cfg.codex.model_reasoning_effort = args.reasoning_effort.strip()
+    if args.fast:
+        cfg.codex.extra_args.extend(["-c", 'service_tier="fast"'])
+    if args.very_fast:
+        cfg.codex.extra_args.extend(["-c", 'service_tier="ultrafast"'])
     if args.mock_responses_file:
         cfg.codex.mock_responses_file = Path(args.mock_responses_file).resolve()
     if args.mock_log_file:

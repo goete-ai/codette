@@ -97,6 +97,16 @@ Reasoning override example:
 ./run.bash --work-dir path/to/subdir --reasoning-effort low
 ```
 
+Speed tier overrides:
+
+```bash
+./run.bash --work-dir path/to/subdir --fast
+./run.bash --work-dir path/to/subdir --very-fast
+```
+
+`--fast` selects Codex's Fast service tier. `--very-fast` selects the access-controlled Ultrafast
+service tier, which requires an eligible account and model. The flags are mutually exclusive.
+
 Mocked invocation example (no real Codex/API calls):
 
 ```bash
@@ -159,6 +169,8 @@ Integration-style tests also run against temporary git repositories with synthet
 - For unattended operation, configure `codex.extra_args` or `codex.dangerously_bypass_approvals_and_sandbox` in `codette.toml`.
 - Set `codex.model_reasoning_effort` in config to control reasoning effort by default.
 - You can override reasoning effort per run with `--reasoning-effort <value>`.
+- `--fast` and `--very-fast` are Codette convenience flags translated to Codex
+  `service_tier="fast"` and `service_tier="ultrafast"` config overrides for every turn.
 - You can bypass real Codex calls for tests with `codex.mock_responses_file` or `--mock-responses-file`.
 - Mock responses support JSON list, JSON object (`{"responses":[...]}`), or plain text (one response per line).
 - Set `codex.mock_log_file` (or `--mock-log-file`) to capture prompt/response JSONL for assertions.
