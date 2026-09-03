@@ -7,6 +7,7 @@ This guide gets a first Codette run working in one pass, including a safe dry-ru
 - Python 3.11+ available as `python3`.
 - Git available on `PATH`.
 - Codex CLI available (or a mock responses file for offline/test runs).
+- Optional for account selection: `codex-account`, or set `CODETTE_ACCOUNT_COMMAND`.
 - A working directory that contains a `TODO.md` task list.
 - Optional for integration testing: `tmux`.
 

@@ -28,6 +28,8 @@ class CodexConfig:
     resume_last_session: bool
     sticky_session: bool
     output_mode: str
+    account_name: str | None = None
+    best_account: bool = False
 
 
 @dataclass
@@ -184,6 +186,8 @@ def load_config(path: Path) -> AppConfig:
             if codex_raw.get("model_reasoning_effort")
             else None
         ),
+        account_name=None,
+        best_account=False,
         mock_responses_file=_resolve_optional_path(config_dir, codex_raw.get("mock_responses_file")),
         mock_log_file=_resolve_optional_path(config_dir, codex_raw.get("mock_log_file")),
         mock_strict=bool(codex_raw.get("mock_strict", True)),

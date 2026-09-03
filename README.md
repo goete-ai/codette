@@ -6,6 +6,7 @@
 
 - `src/codette/burn_down.py`: compatibility facade that preserves the historical import surface.
 - `src/codette/cli.py`: argument parsing and CLI override application.
+- `src/codette/account_selection.py`: named/best account resolution through the external account helper.
 - `src/codette/config.py`: TOML config models and loading/validation.
 - `src/codette/checkpoint.py`: persisted checkpoint schema and JSON file storage.
 - `src/codette/event_log.py`: structured per-turn event log schema and JSONL writer.
@@ -107,6 +108,19 @@ Speed tier overrides:
 `--fast` selects Codex's Fast service tier. `--very-fast` selects the access-controlled Ultrafast
 service tier, which requires an eligible account and model. The flags are mutually exclusive.
 
+Account selection:
+
+```bash
+./run.bash --work-dir path/to/subdir --account-name work
+./run.bash --work-dir path/to/subdir --best-account
+```
+
+Named selection resolves `account home NAME` once per Codette run and caches the result. Best selection
+re-queries live usage with `account best` before every real Codex turn, then resolves each selected
+account's home once and caches it for the rest of the run.
+Codette sets the returned directory as `CODEX_HOME` only for that Codex subprocess. Set
+`CODETTE_ACCOUNT_COMMAND` to override the helper path. Account selection flags are mutually exclusive.
+
 Mocked invocation example (no real Codex/API calls):
 
 ```bash
@@ -171,6 +185,8 @@ Integration-style tests also run against temporary git repositories with synthet
 - You can override reasoning effort per run with `--reasoning-effort <value>`.
 - `--fast` and `--very-fast` are Codette convenience flags translated to Codex
   `service_tier="fast"` and `service_tier="ultrafast"` config overrides for every turn.
+- Use `--account-name NAME` to select a managed account, or `--best-account` to re-query and select the
+  usable managed account with the most capacity before every turn. Resolved account homes are cached.
 - You can bypass real Codex calls for tests with `codex.mock_responses_file` or `--mock-responses-file`.
 - Mock responses support JSON list, JSON object (`{"responses":[...]}`), or plain text (one response per line).
 - Set `codex.mock_log_file` (or `--mock-log-file`) to capture prompt/response JSONL for assertions.

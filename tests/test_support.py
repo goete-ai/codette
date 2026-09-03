@@ -25,6 +25,8 @@ def make_config(**overrides):
         binary="codex",
         model=None,
         model_reasoning_effort=None,
+        account_name=None,
+        best_account=False,
         mock_responses_file=None,
         mock_log_file=None,
         mock_strict=True,

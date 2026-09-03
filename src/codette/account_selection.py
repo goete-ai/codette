@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+import os
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import MutableMapping
+
+from .common import CodetteError
+
+_ACCOUNT_COMMAND_ENV = "CODETTE_ACCOUNT_COMMAND"
+
+
+@dataclass(frozen=True)
+class AccountResolution:
+    codex_home: Path
+    diagnostics: tuple[str, ...] = ()
+
+
+AccountHomeCache = MutableMapping[tuple[str, str], Path]
+
+
+def _account_command() -> Path:
+    configured = os.environ.get(_ACCOUNT_COMMAND_ENV)
+    if configured:
+        return Path(configured).expanduser()
+    return Path("codex-account")
+
+
+def _error_detail(process: subprocess.CompletedProcess[str]) -> str:
+    output = process.stderr.strip() or process.stdout.strip()
+    if not output:
+        return f"exit status {process.returncode}"
+    normalized = " ".join(output.split())
+    return normalized if len(normalized) <= 2000 else normalized[:1997] + "..."
+
+
+def _run_account_helper(
+    helper: Path,
+    helper_args: list[str],
+    *,
+    codex_binary: str,
+    result_description: str,
+) -> tuple[str, tuple[str, ...]]:
+    command = [str(helper), *helper_args]
+    environment = os.environ.copy()
+    environment["CODEX_BIN"] = codex_binary
+
+    try:
+        process = subprocess.run(
+            command,
+            check=False,
+            capture_output=True,
+            text=True,
+            env=environment,
+        )
+    except OSError as exc:
+        raise CodetteError(f"Could not run Codex account helper {helper}: {exc}") from exc
+
+    if process.returncode != 0:
+        raise CodetteError(f"Codex account helper failed: {_error_detail(process)}")
+
+    stdout_lines = [line.strip() for line in process.stdout.splitlines() if line.strip()]
+    if not stdout_lines:
+        raise CodetteError(f"Codex account helper returned no {result_description}")
+
+    # The launcher can print one-time virtualenv bootstrap output before the
+    # account implementation prints its single-line result.
+    diagnostics = tuple(stdout_lines[:-1]) + tuple(line.strip() for line in process.stderr.splitlines() if line.strip())
+    return stdout_lines[-1], diagnostics
+
+
+def _resolve_account_home(
+    helper: Path,
+    account_name: str,
+    *,
+    codex_binary: str,
+    home_cache: AccountHomeCache | None,
+) -> tuple[Path, tuple[str, ...]]:
+    cache_key = (str(helper), account_name)
+    if home_cache is not None and cache_key in home_cache:
+        return home_cache[cache_key], ()
+
+    home_output, diagnostics = _run_account_helper(
+        helper,
+        ["home", account_name],
+        codex_binary=codex_binary,
+        result_description="CODEX_HOME",
+    )
+    candidate = Path(home_output).expanduser()
+    if not candidate.is_absolute():
+        raise CodetteError(f"Codex account helper returned a non-absolute CODEX_HOME: {candidate}")
+    if not candidate.is_dir():
+        raise CodetteError(f"Codex account helper returned a missing CODEX_HOME: {candidate}")
+
+    resolved = candidate.resolve()
+    if home_cache is not None:
+        home_cache[cache_key] = resolved
+    return resolved, diagnostics
+
+
+def resolve_codex_account(
+    *,
+    account_name: str | None,
+    best_account: bool,
+    codex_binary: str,
+    account_command: Path | None = None,
+    home_cache: AccountHomeCache | None = None,
+) -> AccountResolution | None:
+    if account_name is not None and best_account:
+        raise CodetteError("--account-name and --best-account cannot be used together")
+    if account_name is None and not best_account:
+        return None
+
+    normalized_name = account_name.strip() if account_name is not None else None
+    if normalized_name == "":
+        raise CodetteError("--account-name cannot be empty")
+
+    helper = account_command or _account_command()
+    diagnostics: tuple[str, ...] = ()
+    selected_name = normalized_name
+    if best_account:
+        selected_name, diagnostics = _run_account_helper(
+            helper,
+            ["best"],
+            codex_binary=codex_binary,
+            result_description="account name",
+        )
+
+    assert selected_name is not None
+    codex_home, home_diagnostics = _resolve_account_home(
+        helper,
+        selected_name,
+        codex_binary=codex_binary,
+        home_cache=home_cache,
+    )
+    return AccountResolution(
+        codex_home=codex_home,
+        diagnostics=diagnostics + home_diagnostics,
+    )

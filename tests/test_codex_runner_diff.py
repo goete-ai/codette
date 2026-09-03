@@ -3,12 +3,13 @@ from __future__ import annotations
 import io
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 from test_support import make_config
 
+from codette.account_selection import AccountResolution
 from codette.codex_runner import (
     SessionState,
     SubprocessCodexRunner,
@@ -30,9 +31,11 @@ class _FakePopen:
         stderr,  # noqa: ARG002
         text: bool,  # noqa: ARG002
         bufsize: int,  # noqa: ARG002
+        env: dict[str, str],
     ) -> None:
         self._cmd = list(cmd)
         self._cwd = Path(cwd)
+        self._env = env
         output_arg_idx = self._cmd.index("--output-last-message") + 1
         output_path = Path(self._cmd[output_arg_idx])
         output_path.write_text("assistant final", encoding="utf-8")
@@ -59,6 +62,72 @@ class _FakePopen:
 
 
 class CodexRunnerDiffTests(unittest.TestCase):
+    def test_subprocess_runner_reselects_best_account_before_every_turn(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            work_dir = root / "work"
+            first_home = root / "account-one"
+            second_home = root / "account-two"
+            work_dir.mkdir()
+            first_home.mkdir()
+            second_home.mkdir()
+            (work_dir / "tracked.txt").write_text("before\n", encoding="utf-8")
+            configure_ui(
+                resolve_ui_config(
+                    UiConfig(
+                        color="never",
+                        transcript_enabled=False,
+                        transcript_file=None,
+                        fold_tool_output=False,
+                        tool_output_head_lines=0,
+                        tool_output_tail_lines=0,
+                    ),
+                    work_dir,
+                )
+            )
+            cfg = make_config(codex={"output_mode": "text", "best_account": True})
+            runner = SubprocessCodexRunner()
+            state = SessionState()
+            resolutions = [
+                AccountResolution(first_home),
+                AccountResolution(second_home),
+            ]
+            stderr = io.StringIO()
+
+            with (
+                patch(
+                    "codette.codex_runner.resolve_codex_account",
+                    side_effect=resolutions,
+                ) as resolve,
+                patch(
+                    "codette.codex_runner.subprocess.Popen",
+                    side_effect=_FakePopen,
+                ) as popen,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(stderr),
+            ):
+                for prompt in ("first", "second"):
+                    runner.run(
+                        cfg.codex,
+                        work_dir,
+                        prompt,
+                        state,
+                        StopController(),
+                        verbose=False,
+                    )
+
+        self.assertEqual(resolve.call_count, 2)
+        self.assertIs(
+            resolve.call_args_list[0].kwargs["home_cache"],
+            resolve.call_args_list[1].kwargs["home_cache"],
+        )
+        self.assertEqual(
+            [call.kwargs["env"]["CODEX_HOME"] for call in popen.call_args_list],
+            [str(first_home), str(second_home)],
+        )
+        self.assertIn(f"Using Codex account home: {first_home}", stderr.getvalue())
+        self.assertIn(f"Using Codex account home: {second_home}", stderr.getvalue())
+
     def test_build_work_dir_diff_reports_before_and_after(self) -> None:
         before = {
             "file.txt": WorkDirFileSnapshot(

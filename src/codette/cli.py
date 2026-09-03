@@ -29,6 +29,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Override codex.initial_session_id from config for this run",
     )
+    account_group = parser.add_mutually_exclusive_group()
+    account_group.add_argument(
+        "--account-name",
+        default=None,
+        help="Use a named account resolved by the Codex account helper",
+    )
+    account_group.add_argument(
+        "--best-account",
+        action="store_true",
+        help="Re-select the managed Codex account with the most usable capacity before every turn",
+    )
     parser.add_argument(
         "--reasoning-effort",
         default=None,
@@ -131,6 +142,12 @@ def apply_cli_overrides(cfg: AppConfig, args: argparse.Namespace) -> None:
         cfg.codex.initial_session_id = args.session_id
         cfg.codex.resume_last_session = False
         cfg.codex.sticky_session = True
+    if args.account_name is not None:
+        cfg.codex.account_name = args.account_name.strip()
+        cfg.codex.best_account = False
+    if args.best_account:
+        cfg.codex.account_name = None
+        cfg.codex.best_account = True
     if args.reasoning_effort:
         cfg.codex.model_reasoning_effort = args.reasoning_effort.strip()
     if args.fast:

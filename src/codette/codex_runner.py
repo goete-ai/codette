@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
+from .account_selection import AccountHomeCache, resolve_codex_account
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import CodexConfig
 from .parsing import parse_codex_json_event
@@ -47,6 +48,7 @@ _SNAPSHOT_IGNORED_ANYWHERE_DIR_NAMES = {
 class SessionState:
     session_id: str | None = None
     consumed_initial_resume: bool = False
+    selected_account_home: Path | None = None
     mock_responses: list[str] | None = None
     mock_index: int = 0
     live_output_callback: Callable[[str], None] | None = None
@@ -392,6 +394,9 @@ class MockCodexRunner:
 
 
 class SubprocessCodexRunner:
+    def __init__(self) -> None:
+        self._account_home_cache: AccountHomeCache = {}
+
     def run(
         self,
         codex: CodexConfig,
@@ -401,11 +406,28 @@ class SubprocessCodexRunner:
         stop_controller: StopController,
         verbose: bool,
     ) -> str:
+        account = resolve_codex_account(
+            account_name=codex.account_name,
+            best_account=codex.best_account,
+            codex_binary=codex.binary,
+            home_cache=self._account_home_cache,
+        )
+        environment = os.environ.copy()
+        if account is not None:
+            environment["CODEX_HOME"] = str(account.codex_home)
+            for diagnostic in account.diagnostics:
+                err(f"Codex account helper: {diagnostic}", level="warning")
+            if state.selected_account_home != account.codex_home:
+                err(f"Using Codex account home: {account.codex_home}", level="muted")
+                state.selected_account_home = account.codex_home
+
         fd, temp_path = tempfile.mkstemp(prefix="codette_last_msg_", suffix=".txt")
         os.close(fd)
         output_path = Path(temp_path)
         cmd = build_codex_command(codex, work_dir, prompt, state, output_path)
         if verbose:
+            if account is not None:
+                err(f"CODEX_HOME={account.codex_home}", level="muted")
             err(f"$ {' '.join(shlex.quote(c) for c in cmd)}", level="muted")
             err(f"Prompt:\n{prompt}\n", level="muted")
 
@@ -446,6 +468,7 @@ class SubprocessCodexRunner:
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
+                env=environment,
             ) as proc:
                 assert proc.stdout is not None
                 for line in proc.stdout:

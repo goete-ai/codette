@@ -20,6 +20,8 @@ class CliModuleTests(unittest.TestCase):
         self.assertFalse(args.dry_run)
         self.assertFalse(args.tracker_backup)
         self.assertFalse(args.verbose)
+        self.assertIsNone(args.account_name)
+        self.assertFalse(args.best_account)
         self.assertFalse(args.fast)
         self.assertFalse(args.very_fast)
         self.assertIsNone(args.ui_color)
@@ -82,6 +84,21 @@ class CliModuleTests(unittest.TestCase):
     def test_parse_args_tracker_backup_flag(self) -> None:
         args = parse_args(["--tracker-backup"])
         self.assertTrue(args.tracker_backup)
+
+    def test_account_selection_flags_update_codex_config(self) -> None:
+        cfg = make_config()
+        apply_cli_overrides(cfg, parse_args(["--account-name", " work "]))
+        self.assertEqual(cfg.codex.account_name, "work")
+        self.assertFalse(cfg.codex.best_account)
+
+        cfg = make_config()
+        apply_cli_overrides(cfg, parse_args(["--best-account"]))
+        self.assertIsNone(cfg.codex.account_name)
+        self.assertTrue(cfg.codex.best_account)
+
+    def test_account_selection_flags_are_mutually_exclusive(self) -> None:
+        with self.assertRaises(SystemExit):
+            parse_args(["--account-name", "work", "--best-account"])
 
     def test_speed_flags_add_codex_service_tier_overrides(self) -> None:
         for flag, service_tier in (("--fast", "fast"), ("--very-fast", "ultrafast")):
