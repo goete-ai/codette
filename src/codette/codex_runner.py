@@ -3,10 +3,12 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import random
 import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
@@ -397,7 +399,11 @@ class _UsageLimitError(CodetteError):
     pass
 
 
-def _usage_limit_failure(line: str) -> bool | None:
+class _ModelCapacityError(CodetteError):
+    pass
+
+
+def _codex_failure_kind(line: str) -> str | None:
     try:
         event = json.loads(line)
     except json.JSONDecodeError:
@@ -411,15 +417,30 @@ def _usage_limit_failure(line: str) -> bool | None:
     if isinstance(error, dict):
         code = error.get("code", error.get("codexErrorInfo", ""))
         if isinstance(code, str) and code.replace("_", "").lower() == "usagelimitexceeded":
-            return True
+            return "usage"
         message = str(error.get("message", ""))
     else:
         message = str(error)
     normalized = message.lower().replace("\u2019", "'")
-    return any(fragment in normalized for fragment in (
+    if "selected model is at capacity" in normalized:
+        return "capacity"
+    if any(fragment in normalized for fragment in (
         "you've hit your usage limit", "usage limit exceeded", "usage_limit_exceeded",
         "out of tokens",
-    ))
+    )):
+        return "usage"
+    return "other"
+
+
+def _wait_for_capacity_retry(delay: float, stop_controller: StopController) -> None:
+    deadline = time.monotonic() + delay
+    while True:
+        if stop_controller.requested:
+            raise StopAfterTurn("Stop requested by user")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(remaining, 0.1))
 
 
 class SubprocessCodexRunner:
@@ -436,11 +457,34 @@ class SubprocessCodexRunner:
         verbose: bool,
     ) -> str:
         failures: dict[Path, int] = {}
+        capacity_deadline: float | None = None
+        capacity_error: _ModelCapacityError | None = None
+        backoff = 5.0
         while True:
             if stop_controller.requested:
                 raise StopAfterTurn("Stop requested by user")
+            if capacity_deadline is not None and time.monotonic() >= capacity_deadline:
+                raise CodetteError(
+                    f"Model capacity retry window exhausted ({codex.capacity_retry_seconds}s). {capacity_error}"
+                ) from capacity_error
             try:
                 return self._run_once(codex, work_dir, prompt, state, stop_controller, verbose)
+            except _ModelCapacityError as exc:
+                capacity_error = exc
+                if stop_controller.requested:
+                    raise StopAfterTurn("Stop requested by user") from exc
+                if codex.capacity_retry_seconds == 0:
+                    raise
+                now = time.monotonic()
+                if capacity_deadline is None:
+                    capacity_deadline = now + codex.capacity_retry_seconds
+                remaining = capacity_deadline - now
+                if remaining <= 0:
+                    continue
+                delay = min(random.uniform(backoff, backoff * 2), remaining)
+                backoff = min(backoff * 2, 60.0)
+                err(f"Selected model is at capacity; retrying this turn in {delay:.1f}s.", level="warning")
+                _wait_for_capacity_retry(delay, stop_controller)
             except _UsageLimitError as exc:
                 if not codex.best_account or state.selected_account_home is None:
                     raise
@@ -491,7 +535,7 @@ class SubprocessCodexRunner:
 
         stream_messages = codex.output_mode == "text"
         error_tail = ""
-        usage_limit_failure = False
+        failure_kind: str | None = None
         streamed_thread_id: str | None = None
         last_agent_message: str | None = None
         return_code: int
@@ -532,9 +576,9 @@ class SubprocessCodexRunner:
                 assert proc.stdout is not None
                 for line in proc.stdout:
                     error_tail = (error_tail + line)[-262_144:]
-                    failure = _usage_limit_failure(line)
+                    failure = _codex_failure_kind(line)
                     if failure is not None:
-                        usage_limit_failure = failure
+                        failure_kind = failure
                     thread_id, agent_message = parse_codex_json_event(line)
                     if thread_id:
                         streamed_thread_id = thread_id
@@ -548,11 +592,12 @@ class SubprocessCodexRunner:
         if return_code != 0:
             output_path.unlink(missing_ok=True)
             err_msg = error_tail.strip() or "unknown error"
-            if usage_limit_failure:
+            if failure_kind in {"usage", "capacity"}:
                 if codex.sticky_session and streamed_thread_id:
                     state.session_id = streamed_thread_id
                     state.consumed_initial_resume = True
-                raise _UsageLimitError(f"codex exec failed ({return_code}): {err_msg}")
+                error_class = _UsageLimitError if failure_kind == "usage" else _ModelCapacityError
+                raise error_class(f"codex exec failed ({return_code}): {err_msg}")
             raise CodetteError(f"codex exec failed ({return_code}): {err_msg}")
 
         if codex.sticky_session:

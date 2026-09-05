@@ -122,7 +122,13 @@ With `--best-account`, a Codex usage-limit failure re-queries `best` and retries
 preserving the session when sticky sessions are enabled. Retries stop if the helper finds no usable
 account or the same account hits its usage limit twice during that logical turn (including after
 switching away and back). This guard resets after a successful turn; availability is never cached.
-Other Codex errors still stop the run, and `--account-name` does not automatically switch accounts.
+`--account-name` does not automatically switch accounts.
+Model-capacity errors retry the same logical turn with jittered exponential delays: 5-10 seconds,
+10-20, 20-40, then up to 60-120 seconds. Each attempt re-queries `best` when enabled; capacity errors
+do not count toward the usage-limit guard. `codex.capacity_retry_seconds` limits the elapsed retry
+window (default 900 seconds, 0 disables retries). Waits are interruptible, and backoff resets after a
+successful turn. The window prevents new attempts after its deadline but does not interrupt an
+in-flight Codex invocation. Other Codex errors still stop the run.
 Codette sets the returned directory as `CODEX_HOME` only for that Codex subprocess. Set
 `CODETTE_ACCOUNT_COMMAND` to override the helper path. Account selection flags are mutually exclusive.
 

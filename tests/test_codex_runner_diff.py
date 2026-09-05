@@ -15,7 +15,7 @@ from codette.codex_runner import (
     SessionState,
     SubprocessCodexRunner,
     WorkDirFileSnapshot,
-    _usage_limit_failure,
+    _codex_failure_kind,
     build_work_dir_diff,
     snapshot_work_dir_files,
 )
@@ -66,15 +66,15 @@ class _FakePopen:
 class CodexRunnerDiffTests(unittest.TestCase):
     def test_usage_limit_detection_only_reads_error_events(self) -> None:
         for event_type in ("item.completed", "item.started"):
-            self.assertIsNone(_usage_limit_failure(json.dumps({
+            self.assertIsNone(_codex_failure_kind(json.dumps({
                 "type": event_type, "item": {"text": "out of tokens"},
             })))
-        self.assertTrue(_usage_limit_failure(json.dumps({
+        self.assertEqual(_codex_failure_kind(json.dumps({
             "type": "turn.failed", "error": {"code": "usage_limit_exceeded", "message": "Quota reached"},
-        })))
-        self.assertFalse(_usage_limit_failure(json.dumps({
+        })), "usage")
+        self.assertEqual(_codex_failure_kind(json.dumps({
             "type": "turn.failed", "error": {"message": "429 Too Many Requests"},
-        })))
+        })), "other")
 
     def test_no_available_account_stops_usage_retry(self) -> None:
         from codette.codex_runner import _UsageLimitError

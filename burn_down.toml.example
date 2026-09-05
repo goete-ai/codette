@@ -1,4 +1,6 @@
 [codex]
+# Maximum elapsed seconds for model-capacity retries (0 disables retries).
+capacity_retry_seconds = 900
 # Path to codex CLI binary
 binary = "codex"
 # Optional model override

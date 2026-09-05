@@ -30,6 +30,7 @@ class CodexConfig:
     output_mode: str
     account_name: str | None = None
     best_account: bool = False
+    capacity_retry_seconds: int = 900
 
 
 @dataclass
@@ -188,6 +189,7 @@ def load_config(path: Path) -> AppConfig:
         ),
         account_name=None,
         best_account=False,
+        capacity_retry_seconds=int(codex_raw.get("capacity_retry_seconds", 900)),
         mock_responses_file=_resolve_optional_path(config_dir, codex_raw.get("mock_responses_file")),
         mock_log_file=_resolve_optional_path(config_dir, codex_raw.get("mock_log_file")),
         mock_strict=bool(codex_raw.get("mock_strict", True)),
@@ -206,6 +208,8 @@ def load_config(path: Path) -> AppConfig:
     )
     if codex.output_mode not in {"json", "text"}:
         raise CodetteError("codex.output_mode must be 'json' or 'text'")
+    if codex.capacity_retry_seconds < 0:
+        raise CodetteError("codex.capacity_retry_seconds must be non-negative")
 
     if codex.initial_session_id and codex.resume_last_session:
         raise CodetteError("codex.initial_session_id and codex.resume_last_session cannot both be set")

@@ -17,6 +17,8 @@ mock_strict = true
 # - "json": machine-parsed events (default/recommended)
 # - "text": interactive-style transcript printed live
 output_mode = "text"
+# Maximum elapsed seconds for model-capacity retries (0 disables retries).
+capacity_retry_seconds = 900
 
 # Extra args passed to every `codex exec` call.
 # Example to allow autonomous editing: ["--dangerously-bypass-approvals-and-sandbox"]
