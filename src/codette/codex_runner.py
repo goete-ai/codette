@@ -393,11 +393,69 @@ class MockCodexRunner:
         return response
 
 
+class _UsageLimitError(CodetteError):
+    pass
+
+
+def _usage_limit_failure(line: str) -> bool | None:
+    try:
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        if not line.strip().lower().startswith("error:"):
+            return None
+        error = line.strip()[6:]
+    else:
+        if not isinstance(event, dict) or event.get("type") not in {"error", "turn.failed"}:
+            return None
+        error = event.get("error", event)
+    if isinstance(error, dict):
+        code = error.get("code", error.get("codexErrorInfo", ""))
+        if isinstance(code, str) and code.replace("_", "").lower() == "usagelimitexceeded":
+            return True
+        message = str(error.get("message", ""))
+    else:
+        message = str(error)
+    normalized = message.lower().replace("\u2019", "'")
+    return any(fragment in normalized for fragment in (
+        "you've hit your usage limit", "usage limit exceeded", "usage_limit_exceeded",
+        "out of tokens",
+    ))
+
+
 class SubprocessCodexRunner:
     def __init__(self) -> None:
         self._account_home_cache: AccountHomeCache = {}
 
     def run(
+        self,
+        codex: CodexConfig,
+        work_dir: Path,
+        prompt: str,
+        state: SessionState,
+        stop_controller: StopController,
+        verbose: bool,
+    ) -> str:
+        failures: dict[Path, int] = {}
+        while True:
+            if stop_controller.requested:
+                raise StopAfterTurn("Stop requested by user")
+            try:
+                return self._run_once(codex, work_dir, prompt, state, stop_controller, verbose)
+            except _UsageLimitError as exc:
+                if not codex.best_account or state.selected_account_home is None:
+                    raise
+                if stop_controller.requested:
+                    raise StopAfterTurn("Stop requested by user") from exc
+                home = state.selected_account_home
+                failures[home] = failures.get(home, 0) + 1
+                if failures[home] >= 2:
+                    raise CodetteError(
+                        f"Account {home} hit its usage limit twice while retrying the same turn; "
+                        f"stopping to prevent a retry loop. The account helper may report stale usage. {exc}"
+                    ) from exc
+                err(f"Account {home} hit its usage limit; re-querying best and retrying this turn.", level="warning")
+
+    def _run_once(
         self,
         codex: CodexConfig,
         work_dir: Path,
@@ -433,6 +491,7 @@ class SubprocessCodexRunner:
 
         stream_messages = codex.output_mode == "text"
         error_tail = ""
+        usage_limit_failure = False
         streamed_thread_id: str | None = None
         last_agent_message: str | None = None
         return_code: int
@@ -473,6 +532,9 @@ class SubprocessCodexRunner:
                 assert proc.stdout is not None
                 for line in proc.stdout:
                     error_tail = (error_tail + line)[-262_144:]
+                    failure = _usage_limit_failure(line)
+                    if failure is not None:
+                        usage_limit_failure = failure
                     thread_id, agent_message = parse_codex_json_event(line)
                     if thread_id:
                         streamed_thread_id = thread_id
@@ -486,6 +548,11 @@ class SubprocessCodexRunner:
         if return_code != 0:
             output_path.unlink(missing_ok=True)
             err_msg = error_tail.strip() or "unknown error"
+            if usage_limit_failure:
+                if codex.sticky_session and streamed_thread_id:
+                    state.session_id = streamed_thread_id
+                    state.consumed_initial_resume = True
+                raise _UsageLimitError(f"codex exec failed ({return_code}): {err_msg}")
             raise CodetteError(f"codex exec failed ({return_code}): {err_msg}")
 
         if codex.sticky_session:

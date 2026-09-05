@@ -118,6 +118,11 @@ Account selection:
 Named selection resolves `account home NAME` once per Codette run and caches the result. Best selection
 re-queries live usage with `account best` before every real Codex turn, then resolves each selected
 account's home once and caches it for the rest of the run.
+With `--best-account`, a Codex usage-limit failure re-queries `best` and retries the same logical turn,
+preserving the session when sticky sessions are enabled. Retries stop if the helper finds no usable
+account or the same account hits its usage limit twice during that logical turn (including after
+switching away and back). This guard resets after a successful turn; availability is never cached.
+Other Codex errors still stop the run, and `--account-name` does not automatically switch accounts.
 Codette sets the returned directory as `CODEX_HOME` only for that Codex subprocess. Set
 `CODETTE_ACCOUNT_COMMAND` to override the helper path. Account selection flags are mutually exclusive.
 

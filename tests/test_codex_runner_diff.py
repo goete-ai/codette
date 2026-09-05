@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -14,10 +15,11 @@ from codette.codex_runner import (
     SessionState,
     SubprocessCodexRunner,
     WorkDirFileSnapshot,
+    _usage_limit_failure,
     build_work_dir_diff,
     snapshot_work_dir_files,
 )
-from codette.common import StopController
+from codette.common import CodetteError, StopController
 from codette.config import UiConfig
 from codette.ui import configure_ui, resolve_ui_config
 
@@ -62,6 +64,92 @@ class _FakePopen:
 
 
 class CodexRunnerDiffTests(unittest.TestCase):
+    def test_usage_limit_detection_only_reads_error_events(self) -> None:
+        for event_type in ("item.completed", "item.started"):
+            self.assertIsNone(_usage_limit_failure(json.dumps({
+                "type": event_type, "item": {"text": "out of tokens"},
+            })))
+        self.assertTrue(_usage_limit_failure(json.dumps({
+            "type": "turn.failed", "error": {"code": "usage_limit_exceeded", "message": "Quota reached"},
+        })))
+        self.assertFalse(_usage_limit_failure(json.dumps({
+            "type": "turn.failed", "error": {"message": "429 Too Many Requests"},
+        })))
+
+    def test_no_available_account_stops_usage_retry(self) -> None:
+        from codette.codex_runner import _UsageLimitError
+
+        cfg = make_config(codex={"best_account": True})
+        state = SessionState(selected_account_home=Path("/accounts/a"))
+        with patch.object(SubprocessCodexRunner, "_run_once", side_effect=[
+            _UsageLimitError("out of tokens"),
+            CodetteError("No managed Codex account is currently usable"),
+        ]) as attempt, redirect_stderr(io.StringIO()):
+            with self.assertRaisesRegex(CodetteError, "No managed Codex account"):
+                SubprocessCodexRunner().run(cfg.codex, Path.cwd(), "prompt", state, StopController(), False)
+        self.assertEqual(attempt.call_count, 2)
+
+    def test_named_account_does_not_rotate_on_usage_failure(self) -> None:
+        from codette.codex_runner import _UsageLimitError
+
+        cfg = make_config(codex={"account_name": "work"})
+        with patch.object(SubprocessCodexRunner, "_run_once", side_effect=_UsageLimitError("out of tokens")) as attempt:
+            with self.assertRaisesRegex(CodetteError, "out of tokens"):
+                SubprocessCodexRunner().run(cfg.codex, Path.cwd(), "prompt", SessionState(), StopController(), False)
+        attempt.assert_called_once()
+
+    def test_usage_limit_retry_and_guard(self) -> None:
+        for names, errors, expected_calls, expected_error in (
+            (["a", "b"], ["You've hit your usage limit", None], 2, None),
+            (["a", "a"], ["out of tokens", "out of tokens"], 2, "twice"),
+            (["a", "b", "a"], ["out of tokens"] * 3, 3, "twice"),
+            (["a"], ["context window exceeded"], 1, "codex exec failed"),
+            (["a"], ["Unauthorized"], 1, "codex exec failed"),
+        ):
+            with self.subTest(names=names, errors=errors), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                cfg = make_config(codex={"best_account": True, "sticky_session": True})
+                state = SessionState()
+                processes = []
+                for error in errors:
+                    process = unittest.mock.MagicMock()
+                    process.__enter__.return_value = process
+                    process.stdout = iter([
+                        '{"type":"thread.started","thread_id":"retry-thread"}\n',
+                        json.dumps({"type": "turn.failed", "error": {"message": error}}) + "\n"
+                        if error else '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}\n',
+                    ])
+                    process.wait.return_value = 1 if error else 0
+                    processes.append(process)
+
+                def spawn(cmd, **kwargs):
+                    output = Path(cmd[cmd.index("--output-last-message") + 1])
+                    output.write_text("done", encoding="utf-8")
+                    return processes.pop(0)
+
+                with (
+                    patch("codette.codex_runner.resolve_codex_account", side_effect=[
+                        AccountResolution(root / name) for name in names
+                    ]) as resolve,
+                    patch("codette.codex_runner.subprocess.Popen", side_effect=spawn) as popen,
+                    redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()),
+                ):
+                    runner = SubprocessCodexRunner()
+                    if expected_error:
+                        with self.assertRaisesRegex(CodetteError, expected_error):
+                            runner.run(cfg.codex, root, "original prompt", state, StopController(), False)
+                    else:
+                        self.assertEqual(
+                            runner.run(cfg.codex, root, "original prompt", state, StopController(), False), "done"
+                        )
+                    self.assertEqual(resolve.call_count, expected_calls)
+                    self.assertEqual(popen.call_count, expected_calls)
+                    if expected_calls > 1:
+                        resumed = popen.call_args_list[1].args[0]
+                        self.assertIn("resume", resumed)
+                        self.assertIn("retry-thread", resumed)
+                        self.assertIn("original prompt", resumed)
+
     def test_subprocess_runner_reselects_best_account_before_every_turn(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
