@@ -119,8 +119,11 @@ Named selection resolves `account home NAME` once per Codette run and caches the
 re-queries live usage with `account best` before every real Codex turn, then resolves each selected
 account's home once and caches it for the rest of the run.
 With `--best-account`, a Codex usage-limit failure re-queries `best` and retries the same logical turn,
-preserving the session when sticky sessions are enabled. Retries stop if the helper finds no usable
-account or the same account hits its usage limit twice during that logical turn (including after
+preserving the session when sticky sessions are enabled. If no accounts are currently usable,
+Codette rechecks after 1 minute, then 2, 4, and so on, capped at 8 hours between checks. Checks continue
+until an account becomes available or you interrupt the wait. Setup and other helper errors still
+stop the run. Availability waits reset prior usage-failure counts and the model-capacity retry window.
+Retries stop if the same account hits its usage limit twice during that logical turn (including after
 switching away and back). This guard resets after a successful turn; availability is never cached.
 `--account-name` does not automatically switch accounts.
 Model-capacity errors retry the same logical turn with jittered exponential delays: 5-10 seconds,

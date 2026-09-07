@@ -7,11 +7,25 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from codette.account_selection import resolve_codex_account
+from codette.account_selection import NoAvailableAccountError, resolve_codex_account
 from codette.common import CodetteError
 
 
 class AccountSelectionTests(unittest.TestCase):
+    def test_only_no_usable_accounts_is_retryable(self) -> None:
+        for message, retryable in (
+            ("account: No managed Codex account is currently usable.", True),
+            ("account: No managed Codex accounts found.", False),
+            ("account: Invalid arguments", False),
+        ):
+            with self.subTest(message=message), patch(
+                "codette.account_selection.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 1, stdout="", stderr=message),
+            ):
+                with self.assertRaises(CodetteError) as caught:
+                    resolve_codex_account(account_name=None, best_account=True, codex_binary="codex")
+                self.assertEqual(isinstance(caught.exception, NoAvailableAccountError), retryable)
+
     def test_named_account_uses_home_verb_and_configured_codex_binary(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             account_home = Path(td).resolve()

@@ -11,6 +11,10 @@ from .common import CodetteError
 _ACCOUNT_COMMAND_ENV = "CODETTE_ACCOUNT_COMMAND"
 
 
+class NoAvailableAccountError(CodetteError):
+    pass
+
+
 @dataclass(frozen=True)
 class AccountResolution:
     codex_home: Path
@@ -58,6 +62,10 @@ def _run_account_helper(
         raise CodetteError(f"Could not run Codex account helper {helper}: {exc}") from exc
 
     if process.returncode != 0:
+        if helper_args == ["best"] and "No managed Codex account is currently usable." in (
+            process.stderr + process.stdout
+        ):
+            raise NoAvailableAccountError(f"Codex account helper failed: {_error_detail(process)}")
         raise CodetteError(f"Codex account helper failed: {_error_detail(process)}")
 
     stdout_lines = [line.strip() for line in process.stdout.splitlines() if line.strip()]

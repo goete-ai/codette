@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from test_support import make_config
 
-from codette.account_selection import AccountResolution
+from codette.account_selection import AccountResolution, NoAvailableAccountError
 from codette.codex_runner import (
     SessionState,
     SubprocessCodexRunner,
@@ -76,18 +76,38 @@ class CodexRunnerDiffTests(unittest.TestCase):
             "type": "turn.failed", "error": {"message": "429 Too Many Requests"},
         })), "other")
 
-    def test_no_available_account_stops_usage_retry(self) -> None:
+    def test_no_available_account_waits_and_resets_usage_guard(self) -> None:
         from codette.codex_runner import _UsageLimitError
 
         cfg = make_config(codex={"best_account": True})
         state = SessionState(selected_account_home=Path("/accounts/a"))
         with patch.object(SubprocessCodexRunner, "_run_once", side_effect=[
             _UsageLimitError("out of tokens"),
-            CodetteError("No managed Codex account is currently usable"),
-        ]) as attempt, redirect_stderr(io.StringIO()):
-            with self.assertRaisesRegex(CodetteError, "No managed Codex account"):
-                SubprocessCodexRunner().run(cfg.codex, Path.cwd(), "prompt", state, StopController(), False)
-        self.assertEqual(attempt.call_count, 2)
+            NoAvailableAccountError("No managed Codex account is currently usable"),
+            _UsageLimitError("out of tokens"),
+            "done",
+        ]) as attempt, patch("codette.codex_runner._wait_for_capacity_retry") as wait, redirect_stderr(io.StringIO()):
+            self.assertEqual(
+                SubprocessCodexRunner().run(cfg.codex, Path.cwd(), "prompt", state, StopController(), False), "done"
+            )
+        self.assertEqual(attempt.call_count, 4)
+        self.assertEqual(wait.call_args.args[0], 60)
+
+    def test_unavailable_account_backoff_caps_at_eight_hours(self) -> None:
+        cfg = make_config(codex={"best_account": True})
+        runner = SubprocessCodexRunner()
+        with (
+            patch.object(runner, "_run_once", side_effect=[NoAvailableAccountError("unavailable")] * 12 + ["done"]
+                         + [NoAvailableAccountError("unavailable"), "done"]),
+            patch("codette.codex_runner._wait_for_capacity_retry") as wait,
+            redirect_stderr(io.StringIO()),
+        ):
+            for _ in range(2):
+                self.assertEqual(runner.run(
+                    cfg.codex, Path.cwd(), "prompt", SessionState(), StopController(), False,
+                ), "done")
+        self.assertEqual([c.args[0] for c in wait.call_args_list],
+                         [min(60 * 2 ** n, 28800) for n in range(12)] + [60])
 
     def test_named_account_does_not_rotate_on_usage_failure(self) -> None:
         from codette.codex_runner import _UsageLimitError

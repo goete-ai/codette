@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
-from .account_selection import AccountHomeCache, resolve_codex_account
+from .account_selection import AccountHomeCache, NoAvailableAccountError, resolve_codex_account
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import CodexConfig
 from .parsing import parse_codex_json_event
@@ -460,6 +460,7 @@ class SubprocessCodexRunner:
         capacity_deadline: float | None = None
         capacity_error: _ModelCapacityError | None = None
         backoff = 5.0
+        account_backoff = 60.0
         while True:
             if stop_controller.requested:
                 raise StopAfterTurn("Stop requested by user")
@@ -469,7 +470,23 @@ class SubprocessCodexRunner:
                 ) from capacity_error
             try:
                 return self._run_once(codex, work_dir, prompt, state, stop_controller, verbose)
+            except NoAvailableAccountError:
+                if not codex.best_account:
+                    raise
+                err(
+                    f"No Codex accounts are currently usable; checking again in {account_backoff / 60:g} minutes.",
+                    level="warning",
+                )
+                _wait_for_capacity_retry(account_backoff, stop_controller)
+                account_backoff = min(account_backoff * 2, 8 * 60 * 60)
+                # Account availability waits can outlast both usage resets and
+                # the model-capacity window. Retry recovered accounts afresh.
+                failures.clear()
+                capacity_deadline = None
+                capacity_error = None
+                backoff = 5.0
             except _ModelCapacityError as exc:
+                account_backoff = 60.0
                 capacity_error = exc
                 if stop_controller.requested:
                     raise StopAfterTurn("Stop requested by user") from exc
@@ -486,6 +503,7 @@ class SubprocessCodexRunner:
                 err(f"Selected model is at capacity; retrying this turn in {delay:.1f}s.", level="warning")
                 _wait_for_capacity_retry(delay, stop_controller)
             except _UsageLimitError as exc:
+                account_backoff = 60.0
                 if not codex.best_account or state.selected_account_home is None:
                     raise
                 if stop_controller.requested:
