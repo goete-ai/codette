@@ -23,6 +23,19 @@ from codette.config import load_config
 
 
 class CapacityRetryTests(unittest.TestCase):
+    def test_transient_messages_and_safety_rejections(self) -> None:
+        cases = (
+            ("SERVER IS OVERLOADED. Try later.", "capacity"),
+            ("Service temporarily unavailable", "capacity"),
+            ("Unauthorized", "other"),
+            ("This content was flagged for possible cybersecurity risk. Server is overloaded.", "capacity"),
+        )
+        for message, expected in cases:
+            with self.subTest(message=message):
+                self.assertEqual(_codex_failure_kind(json.dumps({
+                    "type": "turn.failed", "error": {"message": message},
+                })), expected)
+
     def test_real_runner_requeries_and_resumes_after_capacity_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

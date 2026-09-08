@@ -126,7 +126,11 @@ stop the run. Availability waits reset prior usage-failure counts and the model-
 Retries stop if the same account hits its usage limit twice during that logical turn (including after
 switching away and back). This guard resets after a successful turn; availability is never cached.
 `--account-name` does not automatically switch accounts.
-Model-capacity errors retry the same logical turn with jittered exponential delays: 5-10 seconds,
+Transient errors matching the case-insensitive substrings in `RETRYABLE_TRANSIENT_ERROR_MESSAGES`
+in `src/codette/codex_runner.py` retry using the model-capacity policy. The list covers model capacity,
+server overload, and temporary service unavailability. Recognized safety rejections remain non-retryable
+even if their messages also match a listed substring.
+These errors retry the same logical turn with jittered exponential delays: 5-10 seconds,
 10-20, 20-40, then up to 60-120 seconds. Each attempt re-queries `best` when enabled; capacity errors
 do not count toward the usage-limit guard. `codex.capacity_retry_seconds` limits the elapsed retry
 window (default 900 seconds, 0 disables retries). Waits are interruptible, and backoff resets after a

@@ -403,6 +403,15 @@ class _ModelCapacityError(CodetteError):
     pass
 
 
+# Case-insensitive substrings for transient operational errors only.
+RETRYABLE_TRANSIENT_ERROR_MESSAGES = [
+    "Selected model is at capacity",
+    "Server is overloaded",
+    "Service temporarily unavailable",
+    "This content was flagged for possible",
+]
+
+
 def _codex_failure_kind(line: str) -> str | None:
     try:
         event = json.loads(line)
@@ -416,13 +425,14 @@ def _codex_failure_kind(line: str) -> str | None:
         error = event.get("error", event)
     if isinstance(error, dict):
         code = error.get("code", error.get("codexErrorInfo", ""))
-        if isinstance(code, str) and code.replace("_", "").lower() == "usagelimitexceeded":
-            return "usage"
         message = str(error.get("message", ""))
     else:
+        code = ""
         message = str(error)
     normalized = message.lower().replace("\u2019", "'")
-    if "selected model is at capacity" in normalized:
+    if isinstance(code, str) and code.replace("_", "").lower() == "usagelimitexceeded":
+        return "usage"
+    if any(fragment.lower() in normalized for fragment in RETRYABLE_TRANSIENT_ERROR_MESSAGES if fragment.strip()):
         return "capacity"
     if any(fragment in normalized for fragment in (
         "you've hit your usage limit", "usage limit exceeded", "usage_limit_exceeded",
@@ -466,7 +476,7 @@ class SubprocessCodexRunner:
                 raise StopAfterTurn("Stop requested by user")
             if capacity_deadline is not None and time.monotonic() >= capacity_deadline:
                 raise CodetteError(
-                    f"Model capacity retry window exhausted ({codex.capacity_retry_seconds}s). {capacity_error}"
+                    f"Transient error retry window exhausted ({codex.capacity_retry_seconds}s). {capacity_error}"
                 ) from capacity_error
             try:
                 return self._run_once(codex, work_dir, prompt, state, stop_controller, verbose)
@@ -500,7 +510,7 @@ class SubprocessCodexRunner:
                     continue
                 delay = min(random.uniform(backoff, backoff * 2), remaining)
                 backoff = min(backoff * 2, 60.0)
-                err(f"Selected model is at capacity; retrying this turn in {delay:.1f}s.", level="warning")
+                err(f"Transient Codex error; retrying this turn in {delay:.1f}s. {exc}", level="warning")
                 _wait_for_capacity_retry(delay, stop_controller)
             except _UsageLimitError as exc:
                 account_backoff = 60.0
