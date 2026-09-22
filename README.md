@@ -116,8 +116,8 @@ Account selection:
 ```
 
 Named selection resolves `account home NAME` once per Codette run and caches the result. Best selection
-re-queries live usage with `account best` before every real Codex turn, then resolves each selected
-account's home once and caches it for the rest of the run.
+queries live usage with `account best` initially and keeps the selected account across turns until
+usage exhaustion. Each selected account's home is resolved once and cached for the rest of the run.
 With `--best-account`, a Codex usage-limit failure re-queries `best` and retries the same logical turn,
 preserving the session when sticky sessions are enabled. If no accounts are currently usable,
 Codette rechecks after 1 minute, then 2, 4, and so on, capped at 8 hours between checks. Checks continue
@@ -131,7 +131,7 @@ in `src/codette/codex_runner.py` retry using the model-capacity policy. The list
 server overload, and temporary service unavailability. Recognized safety rejections remain non-retryable
 even if their messages also match a listed substring.
 These errors retry the same logical turn with jittered exponential delays: 5-10 seconds,
-10-20, 20-40, then up to 60-120 seconds. Each attempt re-queries `best` when enabled; capacity errors
+10-20, 20-40, then up to 60-120 seconds. These retries keep the selected account; capacity errors
 do not count toward the usage-limit guard. `codex.capacity_retry_seconds` limits the elapsed retry
 window (default 900 seconds, 0 disables retries). Waits are interruptible, and backoff resets after a
 successful turn. The window prevents new attempts after its deadline but does not interrupt an
@@ -203,8 +203,8 @@ Integration-style tests also run against temporary git repositories with synthet
 - You can override reasoning effort per run with `--reasoning-effort <value>`.
 - `--fast` and `--very-fast` are Codette convenience flags translated to Codex
   `service_tier="fast"` and `service_tier="ultrafast"` config overrides for every turn.
-- Use `--account-name NAME` to select a managed account, or `--best-account` to re-query and select the
-  usable managed account with the most capacity before every turn. Resolved account homes are cached.
+- Use `--account-name NAME` to select a managed account, or `--best-account` to select the usable
+  managed account with the most capacity and keep it until usage exhaustion. Resolved homes are cached.
 - You can bypass real Codex calls for tests with `codex.mock_responses_file` or `--mock-responses-file`.
 - Mock responses support JSON list, JSON object (`{"responses":[...]}`), or plain text (one response per line).
 - Set `codex.mock_log_file` (or `--mock-log-file`) to capture prompt/response JSONL for assertions.

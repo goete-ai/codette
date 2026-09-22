@@ -38,7 +38,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     account_group.add_argument(
         "--best-account",
         action="store_true",
-        help="Re-select the managed Codex account with the most usable capacity before every turn",
+        help="Select the managed Codex account with the most usable capacity and keep it until usage exhaustion",
     )
     parser.add_argument(
         "--reasoning-effort",

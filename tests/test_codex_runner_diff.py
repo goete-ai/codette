@@ -170,7 +170,7 @@ class CodexRunnerDiffTests(unittest.TestCase):
                         self.assertIn("retry-thread", resumed)
                         self.assertIn("original prompt", resumed)
 
-    def test_subprocess_runner_reselects_best_account_before_every_turn(self) -> None:
+    def test_subprocess_runner_keeps_best_account_across_turns(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             work_dir = root / "work"
@@ -224,17 +224,13 @@ class CodexRunnerDiffTests(unittest.TestCase):
                         verbose=False,
                     )
 
-        self.assertEqual(resolve.call_count, 2)
-        self.assertIs(
-            resolve.call_args_list[0].kwargs["home_cache"],
-            resolve.call_args_list[1].kwargs["home_cache"],
-        )
+        self.assertEqual(resolve.call_count, 1)
         self.assertEqual(
             [call.kwargs["env"]["CODEX_HOME"] for call in popen.call_args_list],
-            [str(first_home), str(second_home)],
+            [str(first_home), str(first_home)],
         )
         self.assertIn(f"Using Codex account home: {first_home}", stderr.getvalue())
-        self.assertIn(f"Using Codex account home: {second_home}", stderr.getvalue())
+        self.assertNotIn(f"Using Codex account home: {second_home}", stderr.getvalue())
 
     def test_build_work_dir_diff_reports_before_and_after(self) -> None:
         before = {

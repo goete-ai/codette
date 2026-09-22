@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
 
-from .account_selection import AccountHomeCache, NoAvailableAccountError, resolve_codex_account
+from .account_selection import AccountHomeCache, AccountResolution, NoAvailableAccountError, resolve_codex_account
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import CodexConfig
 from .parsing import parse_codex_json_event
@@ -456,6 +456,7 @@ def _wait_for_capacity_retry(delay: float, stop_controller: StopController) -> N
 class SubprocessCodexRunner:
     def __init__(self) -> None:
         self._account_home_cache: AccountHomeCache = {}
+        self._best_account_home: Path | None = None
 
     def run(
         self,
@@ -514,6 +515,7 @@ class SubprocessCodexRunner:
                 _wait_for_capacity_retry(delay, stop_controller)
             except _UsageLimitError as exc:
                 account_backoff = 60.0
+                self._best_account_home = None
                 if not codex.best_account or state.selected_account_home is None:
                     raise
                 if stop_controller.requested:
@@ -536,12 +538,18 @@ class SubprocessCodexRunner:
         stop_controller: StopController,
         verbose: bool,
     ) -> str:
-        account = resolve_codex_account(
-            account_name=codex.account_name,
-            best_account=codex.best_account,
-            codex_binary=codex.binary,
-            home_cache=self._account_home_cache,
-        )
+        account: AccountResolution | None
+        if codex.best_account and self._best_account_home is not None:
+            account = AccountResolution(self._best_account_home)
+        else:
+            account = resolve_codex_account(
+                account_name=codex.account_name,
+                best_account=codex.best_account,
+                codex_binary=codex.binary,
+                home_cache=self._account_home_cache,
+            )
+            if codex.best_account and account is not None:
+                self._best_account_home = account.codex_home
         environment = os.environ.copy()
         if account is not None:
             environment["CODEX_HOME"] = str(account.codex_home)

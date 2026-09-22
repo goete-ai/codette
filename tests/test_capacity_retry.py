@@ -36,7 +36,7 @@ class CapacityRetryTests(unittest.TestCase):
                     "type": "turn.failed", "error": {"message": message},
                 })), expected)
 
-    def test_real_runner_requeries_and_resumes_after_capacity_error(self) -> None:
+    def test_real_runner_keeps_account_and_resumes_after_capacity_error(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             cfg = make_config(codex={"best_account": True, "sticky_session": True})
@@ -85,7 +85,11 @@ class CapacityRetryTests(unittest.TestCase):
                     ),
                     "done",
                 )
-                self.assertEqual(resolve.call_count, 2)
+                self.assertEqual(resolve.call_count, 1)
+                self.assertEqual(
+                    [call.kwargs["env"]["CODEX_HOME"] for call in popen.call_args_list],
+                    [str(root / "a"), str(root / "a")],
+                )
                 self.assertEqual(wait.call_count, 1)
                 self.assertIn("resume", popen.call_args.args[0])
                 self.assertIn("capacity-thread", popen.call_args.args[0])
