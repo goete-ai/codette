@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -107,6 +107,12 @@ class PromptConfig:
 
 
 @dataclass
+class QueuetieConfig:
+    enabled: bool = False
+    binary: str = "queuetie"
+
+
+@dataclass
 class AppConfig:
     codex: CodexConfig
     behavior: BehaviorConfig
@@ -115,6 +121,7 @@ class AppConfig:
     checkpoint: CheckpointConfig
     event_log: EventLogConfig
     ui: UiConfig
+    queuetie: QueuetieConfig = field(default_factory=QueuetieConfig)
 
 
 @dataclass
@@ -160,6 +167,15 @@ def load_config(path: Path) -> AppConfig:
 
     config_dir = path.resolve().parent
     codex_raw = raw.get("codex", {})
+    queuetie_raw = raw.get("queuetie", {})
+    if not isinstance(queuetie_raw, dict):
+        raise CodetteError("queuetie must be a TOML table")
+    queuetie_enabled = queuetie_raw.get("enabled", False)
+    queuetie_binary = queuetie_raw.get("binary", "queuetie")
+    if not isinstance(queuetie_enabled, bool):
+        raise CodetteError("queuetie.enabled must be a boolean")
+    if not isinstance(queuetie_binary, str) or not queuetie_binary.strip():
+        raise CodetteError("queuetie.binary must be a non-empty string")
     prompts_raw = raw.get("prompts", {})
     behavior_raw = raw.get("behavior", {})
     series_raw = raw.get("series", {})
@@ -287,6 +303,7 @@ def load_config(path: Path) -> AppConfig:
         raise CodetteError("ui.transcript_capture_mode must be 'messages' or 'full'")
 
     return AppConfig(
+        queuetie=QueuetieConfig(enabled=queuetie_enabled, binary=queuetie_binary),
         codex=codex,
         behavior=behavior,
         series=series,

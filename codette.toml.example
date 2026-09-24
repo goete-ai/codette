@@ -1,3 +1,8 @@
+[queuetie]
+enabled = false
+# Executable name on PATH or an absolute path to the queuetie launcher.
+binary = "queuetie"
+
 [codex]
 # Path to codex CLI binary
 binary = "codex"

@@ -108,6 +108,33 @@ Speed tier overrides:
 `--fast` selects Codex's Fast service tier. `--very-fast` selects the access-controlled Ultrafast
 service tier, which requires an eligible account and model. The flags are mutually exclusive.
 
+Queuetie task model overrides (opt-in):
+
+```toml
+[queuetie]
+enabled = false
+binary = "queuetie" # executable on PATH, or an absolute launcher path
+```
+
+Set `enabled = true` to query `queuetie status --root WORK_DIR --json -- TASK_ID`
+after task selection, before its first Codex turn. The selected task's settings apply to its
+work, completion, and associated series turns. Task selection uses the normal Codette config.
+The query runs once per selected task and again when resuming a checkpoint.
+
+The current queuetie development checkout exposes raw `model_override` metadata but has not yet
+implemented its Codex provider parser. Codette's initial adapter accepts `provider = "codex"`
+with a JSON-encoded spec containing `model` and/or `model_reasoning_effort`, for example:
+
+```json
+{"provider": "codex", "spec": "{\"model\":\"gpt-6-astra\",\"model_reasoning_effort\":\"max\"}"}
+```
+
+A null override uses the configured `codex.model` and `codex.model_reasoning_effort`.
+Omitted fields retain their configured defaults. Overrides never modify the defaults for later
+tasks. Other providers, unsupported specs, missing tasks, query failures, and older queuetie
+versions without `model_override` produce errors rather than silently ignoring the request.
+The example TOML files opt out; disabled integration never invokes queuetie.
+
 Account selection:
 
 ```bash

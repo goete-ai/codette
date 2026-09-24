@@ -1,3 +1,8 @@
+[queuetie]
+enabled = false
+# Executable name on PATH or an absolute path to the queuetie launcher.
+binary = "queuetie"
+
 [codex]
 # Maximum elapsed seconds for model-capacity retries (0 disables retries).
 capacity_retry_seconds = 900

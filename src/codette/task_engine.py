@@ -12,6 +12,7 @@ from .guardrails import enforce_commit_scope
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import AppConfig
 from .parsing import format_prompt, normalize_single_token
+from .queuetie import task_config
 from .tracker import next_todo_task_id, parse_tracker_snapshot, reconcile_task_move
 from .ui import err, out
 
@@ -86,6 +87,7 @@ def process_task(
     tracker_backup: bool = False,
     commit_scope_guardrail: bool = True,
 ) -> None:
+    cfg = task_config(cfg, work_dir, task_id)
     work_turn_count = 1
     task_line = _task_line_text(work_dir, task_id)
     initial_template = cfg.prompts.initial
@@ -400,6 +402,8 @@ def run_loop(
     event_logger: EventLogger | None = None,
     commit_scope_guardrail: bool = True,
 ) -> int:
+    default_cfg = cfg
+    configured_task_id: str | None = None
     current = loop_state or LoopState()
     if current.phase not in VALID_PHASES:
         raise CodetteError(f"Invalid checkpoint phase: {current.phase!r}")
@@ -424,6 +428,8 @@ def run_loop(
             _save_checkpoint(checkpoint_store, current, state)
 
             if current.phase == PHASE_DERIVE:
+                cfg = default_cfg
+                configured_task_id = None
                 derive_response = _run_turn_logged(
                     cfg,
                     work_dir,
@@ -487,6 +493,9 @@ def run_loop(
                 continue
 
             task_id = _task_id_or_error(current)
+            if configured_task_id != task_id:
+                cfg = task_config(default_cfg, work_dir, task_id)
+                configured_task_id = task_id
 
             if current.phase == PHASE_SERIES_BOUNDARY:
                 if not cfg.series.enabled:
