@@ -6,7 +6,8 @@ from pathlib import Path
 from time import perf_counter
 
 from .checkpoint import CheckpointStore, PersistedRunState
-from .codex_runner import CodexRunner, SessionState, codex_command_mode
+from .claude_runner import agent_command_mode
+from .codex_runner import CodexRunner, SessionState
 from .event_log import EventLogger
 from .guardrails import enforce_commit_scope
 from .common import CodetteError, StopAfterTurn, StopController
@@ -67,7 +68,7 @@ def derive_task_id(
     runner: CodexRunner,
 ) -> str | None:
     prompt = format_prompt(cfg.prompts.derive_task_id)
-    response = runner.run(cfg.codex, work_dir, prompt, state, stop_controller, verbose)
+    response = runner.run(cfg.agent, work_dir, prompt, state, stop_controller, verbose)
 
     token = normalize_single_token(response)
     if token in cfg.behavior.none_values:
@@ -93,7 +94,7 @@ def process_task(
     initial_template = cfg.prompts.initial
     if _task_has_no_test_hint(task_line):
         requires_tests_answer = runner.run(
-            cfg.codex,
+            cfg.agent,
             work_dir,
             format_prompt(cfg.prompts.requires_tests, task_id=task_id, task_text=task_line or ""),
             state,
@@ -105,7 +106,7 @@ def process_task(
             initial_template = cfg.prompts.initial_no_tests
 
     runner.run(
-        cfg.codex,
+        cfg.agent,
         work_dir,
         format_prompt(initial_template, task_id=task_id),
         state,
@@ -115,7 +116,7 @@ def process_task(
 
     for attempt in range(1, cfg.behavior.max_keep_going + 1):
         answer = runner.run(
-            cfg.codex,
+            cfg.agent,
             work_dir,
             format_prompt(cfg.prompts.is_done, task_id=task_id),
             state,
@@ -133,7 +134,7 @@ def process_task(
                 and work_turn_count % cfg.behavior.wip_commit_every_n_turns == 0
             ):
                 runner.run(
-                    cfg.codex,
+                    cfg.agent,
                     work_dir,
                     format_prompt(cfg.prompts.wip_commit, task_id=task_id, turn_count=work_turn_count),
                     state,
@@ -141,7 +142,7 @@ def process_task(
                     verbose,
                 )
             runner.run(
-                cfg.codex,
+                cfg.agent,
                 work_dir,
                 format_prompt(cfg.prompts.keep_going, task_id=task_id),
                 state,
@@ -161,7 +162,7 @@ def process_task(
         )
 
     runner.run(
-        cfg.codex,
+        cfg.agent,
         work_dir,
         format_prompt(cfg.prompts.move_to_done, task_id=task_id),
         state,
@@ -173,7 +174,7 @@ def process_task(
     if commit_scope_guardrail:
         enforce_commit_scope(work_dir)
     runner.run(
-        cfg.codex,
+        cfg.agent,
         work_dir,
         format_prompt(cfg.prompts.commit, task_id=task_id),
         state,
@@ -244,6 +245,7 @@ def _save_checkpoint(checkpoint_store: CheckpointStore | None, loop_state: LoopS
             session_id=session_state.session_id,
             consumed_initial_resume=session_state.consumed_initial_resume,
             mock_index=session_state.mock_index,
+            backend=session_state.backend,
         )
     )
 
@@ -311,10 +313,10 @@ def _run_turn_logged(
     event_logger: EventLogger | None,
 ) -> str:
     turn_index = loop_state.total_turns + 1
-    command_mode = codex_command_mode(cfg.codex, state)
+    command_mode = agent_command_mode(cfg, state)
     start = perf_counter()
     try:
-        response = runner.run(cfg.codex, work_dir, prompt, state, stop_controller, verbose)
+        response = runner.run(cfg.agent, work_dir, prompt, state, stop_controller, verbose)
     except StopAfterTurn as exc:
         elapsed_ms = int((perf_counter() - start) * 1000)
         if event_logger is not None:
@@ -324,7 +326,7 @@ def _run_turn_logged(
                 prompt_type=prompt_type,
                 task_id=task_id,
                 codex_command_mode=command_mode,
-                codex_output_mode=cfg.codex.output_mode,
+                codex_output_mode=cfg.agent.output_mode,
                 response_classification="none",
                 elapsed_ms=elapsed_ms,
                 exit_status="stopped",
@@ -341,7 +343,7 @@ def _run_turn_logged(
                 prompt_type=prompt_type,
                 task_id=task_id,
                 codex_command_mode=command_mode,
-                codex_output_mode=cfg.codex.output_mode,
+                codex_output_mode=cfg.agent.output_mode,
                 response_classification="none",
                 elapsed_ms=elapsed_ms,
                 exit_status="error",
@@ -359,7 +361,7 @@ def _run_turn_logged(
                 prompt_type=prompt_type,
                 task_id=task_id,
                 codex_command_mode=command_mode,
-                codex_output_mode=cfg.codex.output_mode,
+                codex_output_mode=cfg.agent.output_mode,
                 response_classification="none",
                 elapsed_ms=elapsed_ms,
                 exit_status="stopped",
@@ -376,7 +378,7 @@ def _run_turn_logged(
             prompt_type=prompt_type,
             task_id=task_id,
             codex_command_mode=command_mode,
-            codex_output_mode=cfg.codex.output_mode,
+            codex_output_mode=cfg.agent.output_mode,
             response_classification=classification,
             elapsed_ms=elapsed_ms,
             exit_status="ok",

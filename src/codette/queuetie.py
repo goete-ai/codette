@@ -35,22 +35,34 @@ def task_config(cfg: AppConfig, work_dir: Path, task_id: str) -> AppConfig:
     override = data["model_override"]
     if override is None:
         return cfg
-    if not isinstance(override, dict) or override.get("provider") != "codex":
-        raise CodetteError(f"Queuetie task {task_id!r} must use provider 'codex'")
+    provider = cfg.backend
+    label = "Claude" if provider == "claude" else "Codex"
+    effort_key = "effort" if provider == "claude" else "model_reasoning_effort"
+    if not isinstance(override, dict) or override.get("provider") != provider:
+        raise CodetteError(f"Queuetie task {task_id!r} must use provider {provider!r}")
     spec = override.get("spec")
     try:
         settings = json.loads(spec) if isinstance(spec, str) else None
     except ValueError as exc:
-        raise CodetteError(f"Queuetie task {task_id!r}: Codex spec must be a JSON object") from exc
-    allowed = {"model", "model_reasoning_effort"}
+        raise CodetteError(f"Queuetie task {task_id!r}: {label} spec must be a JSON object") from exc
+    allowed = {"model", effort_key}
     if not isinstance(settings, dict) or not settings or settings.keys() - allowed:
         raise CodetteError(
-            f"Queuetie task {task_id!r}: Codex spec must contain model and/or model_reasoning_effort only"
+            f"Queuetie task {task_id!r}: {label} spec must contain model and/or {effort_key} only"
         )
     for key, value in settings.items():
-        pattern = r"[A-Za-z0-9][A-Za-z0-9._:/-]*" if key == "model" else r"[A-Za-z0-9_-]+"
+        pattern = r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*" if key == "model" else r"[A-Za-z0-9_-]+"
         if not isinstance(value, str) or re.fullmatch(pattern, value) is None:
             raise CodetteError(f"Queuetie task {task_id!r}: invalid {key} value")
+    if provider == "claude":
+        return replace(
+            cfg,
+            claude=replace(
+                cfg.claude,
+                model=settings.get("model", cfg.claude.model),
+                effort=settings.get("effort", cfg.claude.effort),
+            ),
+        )
     return replace(
         cfg,
         codex=replace(

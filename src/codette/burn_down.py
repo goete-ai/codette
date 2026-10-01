@@ -10,6 +10,7 @@ import signal
 from pathlib import Path
 
 from .checkpoint import CheckpointStore
+from .claude_runner import SubprocessClaudeRunner, make_runner
 from .cli import apply_cli_overrides, parse_args
 from .codex_runner import (
     SessionState,
@@ -23,9 +24,11 @@ from .event_log import EventLogger
 from .guardrails import audit_commit_scope
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import (
+    AgentConfig,
     AppConfig,
     BehaviorConfig,
     CheckpointConfig,
+    ClaudeConfig,
     CodexConfig,
     EventLogConfig,
     PromptConfig,
@@ -57,6 +60,7 @@ __all__ = [
     "BurnDownError",
     "CodetteError",
     "CheckpointConfig",
+    "ClaudeConfig",
     "CodexConfig",
     "EventLogConfig",
     "PromptConfig",
@@ -74,6 +78,7 @@ __all__ = [
     "load_mock_responses",
     "main",
     "make_codex_runner",
+    "make_runner",
     "normalize_single_token",
     "parse_args",
     "parse_codex_json_output",
@@ -93,13 +98,15 @@ BurnDownError = CodetteError
 class _LegacyFunctionRunner:
     def run(
         self,
-        codex: CodexConfig,
+        codex: AgentConfig,
         work_dir: Path,
         prompt: str,
         state: SessionState,
         stop_controller: StopController,
         verbose: bool,
     ) -> str:
+        if isinstance(codex, ClaudeConfig):
+            return SubprocessClaudeRunner().run(codex, work_dir, prompt, state, stop_controller, verbose)
         return run_codex(codex, work_dir, prompt, state, stop_controller, verbose)
 
 
@@ -142,11 +149,18 @@ def main(argv: list[str] | None = None) -> int:
 
     stop_controller = StopController()
     signal.signal(signal.SIGINT, stop_controller.handle_sigint)
-    state = SessionState()
+    state = SessionState(backend=cfg.backend)
     persisted = checkpoint_store.load()
     if persisted is not None:
-        state.session_id = persisted.session_id
-        state.consumed_initial_resume = persisted.consumed_initial_resume
+        if persisted.backend == cfg.backend:
+            state.session_id = persisted.session_id
+            state.consumed_initial_resume = persisted.consumed_initial_resume
+        elif persisted.session_id:
+            err(
+                f"Checkpoint session {persisted.session_id} belongs to the {persisted.backend} backend; "
+                f"starting a fresh {cfg.backend} session.",
+                level="warning",
+            )
         state.mock_index = persisted.mock_index
 
     loop_state = load_loop_state(persisted)
@@ -165,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.verbose and event_logger.enabled and event_logger.path is not None:
         err(f"Event log file: {event_logger.path}", level="muted")
 
-    runner = make_codex_runner(cfg.codex)
+    runner = make_runner(cfg)
 
     try:
         return run_loop(

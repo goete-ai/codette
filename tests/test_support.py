@@ -12,6 +12,7 @@ from codette.burn_down import (  # noqa: E402
     AppConfig,
     BehaviorConfig,
     CheckpointConfig,
+    ClaudeConfig,
     CodexConfig,
     EventLogConfig,
     PromptConfig,
@@ -99,6 +100,8 @@ def make_config(**overrides):
     event_log = EventLogConfig(**(event_log_defaults | event_log_over))
     ui = UiConfig(**(ui_defaults | ui_over))
     return AppConfig(
+        backend=overrides.get("backend", "codex"),
+        claude=ClaudeConfig(**overrides.get("claude", {})),
         codex=codex,
         behavior=behavior,
         series=series,

@@ -34,6 +34,26 @@ class CodexConfig:
 
 
 @dataclass
+class ClaudeConfig:
+    binary: str = "claude"
+    model: str | None = None
+    effort: str | None = None
+    extra_args: list[str] = field(default_factory=list)
+    dangerously_skip_permissions: bool = False
+    permission_mode: str | None = None
+    no_session_persistence: bool = False
+    initial_session_id: str | None = None
+    resume_last_session: bool = False
+    sticky_session: bool = False
+    output_mode: str = "json"
+    capacity_retry_seconds: int = 900
+
+
+BACKENDS = ("codex", "claude")
+AgentConfig = CodexConfig | ClaudeConfig
+
+
+@dataclass
 class BehaviorConfig:
     max_keep_going: int
     yes_values: set[str]
@@ -122,6 +142,13 @@ class AppConfig:
     event_log: EventLogConfig
     ui: UiConfig
     queuetie: QueuetieConfig = field(default_factory=QueuetieConfig)
+    backend: str = "codex"
+    claude: ClaudeConfig = field(default_factory=ClaudeConfig)
+
+    @property
+    def agent(self) -> AgentConfig:
+        """Configuration for the selected agent backend."""
+        return self.claude if self.backend == "claude" else self.codex
 
 
 @dataclass
@@ -159,6 +186,43 @@ def _resolve_optional_path(config_dir: Path, value: Any) -> Path | None:
     return candidate
 
 
+def _load_claude_config(claude_raw: Any) -> ClaudeConfig:
+    if not isinstance(claude_raw, dict):
+        raise CodetteError("claude must be a TOML table")
+
+    def optional_str(key: str) -> str | None:
+        value = claude_raw.get(key)
+        return str(value).strip() or None if value else None
+
+    claude = ClaudeConfig(
+        binary=str(claude_raw.get("binary", "claude")),
+        model=optional_str("model"),
+        effort=optional_str("effort"),
+        extra_args=[str(arg) for arg in claude_raw.get("extra_args", [])],
+        dangerously_skip_permissions=bool(claude_raw.get("dangerously_skip_permissions", False)),
+        permission_mode=optional_str("permission_mode"),
+        no_session_persistence=bool(claude_raw.get("no_session_persistence", False)),
+        initial_session_id=optional_str("initial_session_id"),
+        resume_last_session=bool(claude_raw.get("resume_last_session", False)),
+        sticky_session=bool(claude_raw.get("sticky_session", False)),
+        output_mode=str(claude_raw.get("output_mode", "json")).strip().lower(),
+        capacity_retry_seconds=int(claude_raw.get("capacity_retry_seconds", 900)),
+    )
+    if claude.output_mode not in {"json", "text"}:
+        raise CodetteError("claude.output_mode must be 'json' or 'text'")
+    if claude.capacity_retry_seconds < 0:
+        raise CodetteError("claude.capacity_retry_seconds must be non-negative")
+    if claude.initial_session_id and claude.resume_last_session:
+        raise CodetteError("claude.initial_session_id and claude.resume_last_session cannot both be set")
+    if (claude.initial_session_id or claude.resume_last_session) and not claude.sticky_session:
+        raise CodetteError(
+            "claude.sticky_session must be true when using claude.initial_session_id/resume_last_session"
+        )
+    if claude.sticky_session and claude.no_session_persistence:
+        raise CodetteError("claude.sticky_session cannot be combined with claude.no_session_persistence")
+    return claude
+
+
 def load_config(path: Path) -> AppConfig:
     if not path.exists():
         raise CodetteError(f"Config not found: {path}")
@@ -176,6 +240,10 @@ def load_config(path: Path) -> AppConfig:
         raise CodetteError("queuetie.enabled must be a boolean")
     if not isinstance(queuetie_binary, str) or not queuetie_binary.strip():
         raise CodetteError("queuetie.binary must be a non-empty string")
+    backend = str(raw.get("backend", "codex")).strip().lower()
+    if backend not in BACKENDS:
+        raise CodetteError(f"backend must be one of: {', '.join(BACKENDS)}")
+    claude = _load_claude_config(raw.get("claude", {}))
     prompts_raw = raw.get("prompts", {})
     behavior_raw = raw.get("behavior", {})
     series_raw = raw.get("series", {})
@@ -304,6 +372,8 @@ def load_config(path: Path) -> AppConfig:
 
     return AppConfig(
         queuetie=QueuetieConfig(enabled=queuetie_enabled, binary=queuetie_binary),
+        backend=backend,
+        claude=claude,
         codex=codex,
         behavior=behavior,
         series=series,

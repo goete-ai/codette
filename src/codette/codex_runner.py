@@ -15,7 +15,7 @@ from typing import Callable, Protocol
 
 from .account_selection import AccountHomeCache, AccountResolution, NoAvailableAccountError, resolve_codex_account
 from .common import CodetteError, StopAfterTurn, StopController
-from .config import CodexConfig
+from .config import AgentConfig, CodexConfig
 from .parsing import parse_codex_json_event
 from .ui import current_ui, err
 
@@ -55,12 +55,16 @@ class SessionState:
     mock_index: int = 0
     live_output_callback: Callable[[str], None] | None = None
     suppress_console_stream: bool = False
+    # Backend that owns session_id; session ids are not portable across backends.
+    backend: str = "codex"
 
 
 class CodexRunner(Protocol):
+    """Runs one agent turn. ``codex`` is the selected backend's config (``AppConfig.agent``)."""
+
     def run(
         self,
-        codex: CodexConfig,
+        codex: AgentConfig,
         work_dir: Path,
         prompt: str,
         state: SessionState,
@@ -379,9 +383,14 @@ def run_codex_mock(codex: CodexConfig, prompt: str, state: SessionState, verbose
 
 
 class MockCodexRunner:
+    def __init__(self, mock_config: CodexConfig | None = None) -> None:
+        # Mock settings live in [codex]; binding them here lets mock mode
+        # serve any backend, whose config is what run() receives.
+        self._mock_config = mock_config
+
     def run(
         self,
-        codex: CodexConfig,
+        codex: AgentConfig,
         work_dir: Path,
         prompt: str,
         state: SessionState,
@@ -389,10 +398,45 @@ class MockCodexRunner:
         verbose: bool,
     ) -> str:
         _ = work_dir
-        response = _run_codex_mock_once(codex, prompt, state, verbose)
+        mock_config = self._mock_config or codex
+        if not isinstance(mock_config, CodexConfig):
+            raise CodetteError("Internal error: mock runner requires codex mock settings")
+        response = _run_codex_mock_once(mock_config, prompt, state, verbose)
         if stop_controller.requested:
             raise StopAfterTurn("Stop requested by user")
         return response
+
+
+def emit_streamed_agent_message(message: str, state: SessionState, stream_messages: bool) -> None:
+    rendered = message.strip()
+    if not rendered or not stream_messages:
+        return
+    if state.live_output_callback is not None:
+        state.live_output_callback(rendered + "\n")
+    if state.suppress_console_stream:
+        return
+    current_ui().emit(
+        rendered,
+        stream=sys.stdout,
+        level="info",
+        raw=True,
+        transcript_role="raw_output",
+    )
+
+
+def finish_agent_message(
+    message: str, last_streamed_message: str | None, state: SessionState, stream_messages: bool
+) -> None:
+    """Stream the final message if it was not already streamed, and record it in the transcript."""
+    if message.strip() != (last_streamed_message or "").strip():
+        emit_streamed_agent_message(message, state, stream_messages)
+    transcript_has_raw_stream = (
+        stream_messages
+        and current_ui().cfg.transcript_capture_mode == "full"
+        and not state.suppress_console_stream
+    )
+    if not transcript_has_raw_stream:
+        current_ui().capture_assistant_message(message)
 
 
 class _UsageLimitError(CodetteError):
@@ -460,13 +504,15 @@ class SubprocessCodexRunner:
 
     def run(
         self,
-        codex: CodexConfig,
+        codex: AgentConfig,
         work_dir: Path,
         prompt: str,
         state: SessionState,
         stop_controller: StopController,
         verbose: bool,
     ) -> str:
+        if not isinstance(codex, CodexConfig):
+            raise CodetteError("Internal error: Codex runner received a non-Codex backend config")
         failures: dict[Path, int] = {}
         capacity_deadline: float | None = None
         capacity_error: _ModelCapacityError | None = None
@@ -575,29 +621,9 @@ class SubprocessCodexRunner:
         streamed_thread_id: str | None = None
         last_agent_message: str | None = None
         return_code: int
-        ui_cfg = current_ui().cfg
-        transcript_has_raw_stream = (
-            stream_messages
-            and ui_cfg.transcript_capture_mode == "full"
-            and not state.suppress_console_stream
-        )
 
         def emit_agent_message(message: str) -> None:
-            rendered = message.strip()
-            if not rendered or not stream_messages:
-                return
-            callback_text = rendered + "\n"
-            if state.live_output_callback is not None:
-                state.live_output_callback(callback_text)
-            if state.suppress_console_stream:
-                return
-            current_ui().emit(
-                rendered,
-                stream=sys.stdout,
-                level="info",
-                raw=True,
-                transcript_role="raw_output",
-            )
+            emit_streamed_agent_message(message, state, stream_messages)
 
         try:
             with subprocess.Popen(
@@ -649,10 +675,7 @@ class SubprocessCodexRunner:
             message = last_agent_message
         output_path.unlink(missing_ok=True)
 
-        if message.strip() != (last_agent_message or "").strip():
-            emit_agent_message(message)
-        if not transcript_has_raw_stream:
-            current_ui().capture_assistant_message(message)
+        finish_agent_message(message, last_agent_message, state, stream_messages)
         if stop_controller.requested:
             raise StopAfterTurn("Stop requested by user")
 

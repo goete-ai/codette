@@ -1,6 +1,6 @@
 # Codex TODO Burn-Down Script
 
-`codette` automates TODO task execution in a monorepo subdirectory by driving `codex exec` in a loop.
+`codette` automates TODO task execution in a monorepo subdirectory by driving `codex exec` (or Claude Code's `claude -p`) in a loop.
 
 ## Layout
 
@@ -11,6 +11,7 @@
 - `src/codette/checkpoint.py`: persisted checkpoint schema and JSON file storage.
 - `src/codette/event_log.py`: structured per-turn event log schema and JSONL writer.
 - `src/codette/codex_runner.py`: `CodexRunner` protocol, runner factory, codex command construction, and real/mock implementations.
+- `src/codette/claude_runner.py`: Claude Code (`claude -p`) runner, command construction, and the backend-aware runner factory.
 - `src/codette/task_engine.py`: task loop orchestration and work-step flow over an injected `CodexRunner` contract.
 - `src/codette/tracker.py`: markdown TODO/DONE task-id parsing, duplicate detection, and optional reconciliation helpers.
 - `src/codette/parsing.py`: response and prompt formatting helpers.
@@ -107,6 +108,28 @@ Speed tier overrides:
 
 `--fast` selects Codex's Fast service tier. `--very-fast` selects the access-controlled Ultrafast
 service tier, which requires an eligible account and model. The flags are mutually exclusive.
+
+Claude backend:
+
+```bash
+./run.bash --work-dir path/to/subdir --backend claude
+```
+
+Set `backend = "claude"` at the top of the TOML (or pass `--backend claude`) to drive Claude Code
+instead of Codex. Each turn runs `claude -p --output-format stream-json --verbose` in the work
+directory with the prompt on stdin, configured by the `[claude]` table: `binary`, `model`, `effort`
+(`--effort`), `dangerously_skip_permissions`, `permission_mode`, `output_mode`, `extra_args`,
+`capacity_retry_seconds`, and the session controls `sticky_session`, `initial_session_id`
+(`--resume`), `resume_last_session` (`--continue`), and `no_session_persistence`. Unattended runs need
+`dangerously_skip_permissions = true` or a permission mode that allows edits and commands.
+
+`--session-id` and `--reasoning-effort` apply to whichever backend is active. `--account-name`,
+`--best-account`, `--fast`, and `--very-fast` are Codex-only and are rejected with the Claude backend.
+Overloaded and server errors retry with the same jittered backoff and window as Codex capacity errors;
+usage limits (rate limit, billing) stop the run. Checkpoints record the backend, so a saved session from
+the other backend is not resumed. Mock mode (`codex.mock_responses_file`) works with either backend.
+With queuetie enabled, the Claude backend expects `provider = "claude"` and a spec with `model`
+and/or `effort`.
 
 Queuetie task model overrides (opt-in):
 

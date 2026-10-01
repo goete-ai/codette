@@ -1,0 +1,434 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import stat
+import sys
+import tempfile
+import textwrap
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from test_support import make_config
+
+from codette.burn_down import main
+from codette.checkpoint import CheckpointStore, PersistedRunState
+from codette.claude_runner import (
+    SubprocessClaudeRunner,
+    agent_command_mode,
+    build_claude_command,
+    claude_assistant_text,
+    claude_failure_kind,
+    make_runner,
+)
+from codette.cli import apply_cli_overrides, parse_args
+from codette.codex_runner import MockCodexRunner, SessionState, SubprocessCodexRunner
+from codette.common import CodetteError, StopController
+from codette.config import ClaudeConfig, load_config
+from codette.queuetie import task_config
+
+# Emits stream-json events modelled on `claude -p --output-format stream-json --verbose`.
+# Each scripted reply is {"text": ...} or {"error": code, "status": http_status, "text": ...}.
+FAKE_CLAUDE = textwrap.dedent(
+    """\
+    #!{python}
+    import json, os, sys, uuid
+    root = os.environ["FAKE_CLAUDE_DIR"]
+    replies = json.load(open(os.path.join(root, "replies.json")))
+    counter = os.path.join(root, "count")
+    index = int(open(counter).read()) if os.path.exists(counter) else 0
+    open(counter, "w").write(str(index + 1))
+    prompt = sys.stdin.read()
+    argv = sys.argv[1:]
+    with open(os.path.join(root, "calls.jsonl"), "a") as fh:
+        fh.write(json.dumps({{"argv": argv, "prompt": prompt, "cwd": os.getcwd()}}) + "\\n")
+    reply = replies[min(index, len(replies) - 1)]
+    session = argv[argv.index("--resume") + 1] if "--resume" in argv else "sess-" + str(index)
+    emit = lambda event: print(json.dumps(event), flush=True)
+    print("[claude-code:diagnostic] not json", flush=True)
+    emit({{"type": "system", "subtype": "init", "session_id": session}})
+    assistant = {{"type": "assistant", "session_id": session,
+                 "message": {{"content": [{{"type": "thinking", "thinking": ""}},
+                                          {{"type": "text", "text": reply.get("text", "")}}]}}}}
+    if "error" in reply:
+        assistant["error"] = reply["error"]
+    emit(assistant)
+    is_error = "error" in reply
+    emit({{"type": "result", "subtype": "success", "is_error": is_error, "session_id": session,
+          "result": reply.get("text", ""), "api_error_status": reply.get("status")}})
+    sys.exit(1 if is_error else 0)
+    """
+)
+
+
+class FakeClaude:
+    def __init__(self, root: Path, replies: list[dict]) -> None:
+        self.root = root
+        self.binary = root / "claude"
+        self.binary.write_text(FAKE_CLAUDE.format(python=sys.executable))
+        self.binary.chmod(self.binary.stat().st_mode | stat.S_IEXEC)
+        (root / "replies.json").write_text(json.dumps(replies))
+        self._env = patch.dict(os.environ, {"FAKE_CLAUDE_DIR": str(root)})
+
+    def __enter__(self) -> FakeClaude:
+        self._env.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._env.stop()
+
+    def calls(self) -> list[dict]:
+        path = self.root / "calls.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def run_turn(claude: ClaudeConfig, work_dir: Path, prompt: str, state: SessionState) -> str:
+    with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+        return SubprocessClaudeRunner().run(claude, work_dir, prompt, state, StopController(), False)
+
+
+class ClaudeCommandTests(unittest.TestCase):
+    def test_fresh_command_carries_options_and_no_prompt(self) -> None:
+        claude = ClaudeConfig(
+            binary="/bin/claude",
+            model="opus",
+            effort="max",
+            permission_mode="acceptEdits",
+            dangerously_skip_permissions=True,
+            no_session_persistence=True,
+            extra_args=["--allowedTools", "Edit"],
+        )
+        self.assertEqual(
+            build_claude_command(claude, SessionState()),
+            [
+                "/bin/claude", "-p", "--output-format", "stream-json", "--verbose",
+                "--model", "opus", "--effort", "max", "--permission-mode", "acceptEdits",
+                "--dangerously-skip-permissions", "--no-session-persistence", "--allowedTools", "Edit",
+            ],
+        )
+
+    def test_session_selection(self) -> None:
+        sticky = ClaudeConfig(sticky_session=True, initial_session_id="init")
+        state = SessionState()
+        self.assertEqual(build_claude_command(sticky, state)[-2:], ["--resume", "init"])
+        state.consumed_initial_resume = True
+        self.assertNotIn("--resume", build_claude_command(sticky, state))
+        state.session_id = "live"
+        self.assertEqual(build_claude_command(sticky, state)[-2:], ["--resume", "live"])
+        self.assertIn("--continue", build_claude_command(ClaudeConfig(sticky_session=True, resume_last_session=True), SessionState()))
+        # Non-sticky sessions never resume, even with a known session id.
+        self.assertNotIn("--resume", build_claude_command(ClaudeConfig(), SessionState(session_id="x")))
+
+    def test_command_mode(self) -> None:
+        cfg = make_config(backend="claude", claude={"sticky_session": True})
+        state = SessionState()
+        self.assertEqual(agent_command_mode(cfg, state), "exec")
+        state.session_id = "s"
+        self.assertEqual(agent_command_mode(cfg, state), "resume")
+        cfg.codex.mock_responses_file = Path("mock.json")
+        self.assertEqual(agent_command_mode(cfg, state), "mock")
+
+    def test_assistant_text_and_failure_kinds(self) -> None:
+        event = {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash"}, {"type": "text", "text": "a"}, {"type": "text", "text": "b"},
+        ]}}
+        self.assertEqual(claude_assistant_text(event), "a\nb")
+        self.assertIsNone(claude_assistant_text({"type": "assistant", "message": {"content": [{"type": "text", "text": " "}]}}))
+        self.assertIsNone(claude_assistant_text({"type": "result"}))
+        self.assertEqual(claude_failure_kind("overloaded", None, ""), "capacity")
+        self.assertEqual(claude_failure_kind(None, 529, ""), "capacity")
+        self.assertEqual(claude_failure_kind(None, None, "Server is overloaded"), "capacity")
+        self.assertEqual(claude_failure_kind("rate_limit", 429, ""), "usage")
+        self.assertEqual(claude_failure_kind("model_not_found", 404, "no such model"), "other")
+
+    def test_make_runner_selects_backend(self) -> None:
+        self.assertIsInstance(make_runner(make_config()), SubprocessCodexRunner)
+        self.assertIsInstance(make_runner(make_config(backend="claude")), SubprocessClaudeRunner)
+        self.assertIsInstance(
+            make_runner(make_config(backend="claude", codex={"mock_responses_file": Path("m")})), MockCodexRunner
+        )
+
+    def test_mock_runner_serves_claude_backend(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            mock = Path(td) / "mock.json"
+            mock.write_text('["first", "second"]')
+            cfg = make_config(backend="claude", codex={"mock_responses_file": mock})
+            runner = make_runner(cfg)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(
+                    runner.run(cfg.agent, Path(td), "p", SessionState(), StopController(), False), "first"
+                )
+
+
+class ClaudeSubprocessTests(unittest.TestCase):
+    def test_turn_sends_prompt_on_stdin_and_sticks_to_session(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with FakeClaude(root, [{"text": "first"}, {"text": "second"}]) as fake:
+                claude = ClaudeConfig(binary=str(fake.binary), sticky_session=True, model="sonnet")
+                state = SessionState()
+                self.assertEqual(run_turn(claude, root, "--looks like a flag", state), "first")
+                self.assertEqual(state.session_id, "sess-0")
+                self.assertEqual(run_turn(claude, root, "again", state), "second")
+                calls = fake.calls()
+        self.assertEqual(calls[0]["prompt"], "--looks like a flag")
+        self.assertNotIn("--resume", calls[0]["argv"])
+        self.assertIn("--model", calls[0]["argv"])
+        self.assertEqual(Path(calls[0]["cwd"]).resolve(), root.resolve())
+        self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--resume") + 1], "sess-0")
+        self.assertEqual(state.session_id, "sess-0")
+
+    def test_text_output_mode_streams_reply(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with FakeClaude(root, [{"text": "streamed reply"}]) as fake:
+                claude = ClaudeConfig(binary=str(fake.binary), output_mode="text")
+                chunks: list[str] = []
+                state = SessionState(live_output_callback=chunks.append, suppress_console_stream=True)
+                self.assertEqual(run_turn(claude, root, "p", state), "streamed reply")
+        self.assertEqual(chunks, ["streamed reply\n"])
+
+    def test_non_retryable_error_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with FakeClaude(root, [{"error": "model_not_found", "status": 404, "text": "bad model"}]) as fake:
+                claude = ClaudeConfig(binary=str(fake.binary))
+                with self.assertRaisesRegex(CodetteError, "claude -p failed \\(1\\): bad model"):
+                    run_turn(claude, root, "p", SessionState())
+                self.assertEqual(len(fake.calls()), 1)
+
+    def test_usage_limit_raises_without_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with FakeClaude(root, [{"error": "rate_limit", "status": 429, "text": "limit hit"}]) as fake:
+                claude = ClaudeConfig(binary=str(fake.binary))
+                with self.assertRaisesRegex(CodetteError, "usage limit"):
+                    run_turn(claude, root, "p", SessionState())
+                self.assertEqual(len(fake.calls()), 1)
+
+    def test_capacity_error_retries_turn_in_same_session(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            replies = [{"error": "overloaded", "status": 529, "text": "Overloaded"}, {"text": "ok"}]
+            with FakeClaude(root, replies) as fake, patch("codette.claude_runner._wait_for_capacity_retry") as wait:
+                claude = ClaudeConfig(binary=str(fake.binary), sticky_session=True)
+                state = SessionState()
+                self.assertEqual(run_turn(claude, root, "p", state), "ok")
+                calls = fake.calls()
+        wait.assert_called_once()
+        self.assertEqual([c["prompt"] for c in calls], ["p", "p"])
+        self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--resume") + 1], "sess-0")
+
+    def test_capacity_retry_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with FakeClaude(root, [{"error": "overloaded", "status": 529, "text": "Overloaded"}]) as fake:
+                claude = ClaudeConfig(binary=str(fake.binary), capacity_retry_seconds=0)
+                with self.assertRaisesRegex(CodetteError, "Overloaded"):
+                    run_turn(claude, root, "p", SessionState())
+
+    def test_rejects_codex_config(self) -> None:
+        with self.assertRaisesRegex(CodetteError, "non-Claude"):
+            SubprocessClaudeRunner().run(make_config().codex, Path("."), "p", SessionState(), StopController(), False)
+
+
+class ClaudeConfigTests(unittest.TestCase):
+    def write(self, root: Path, body: str) -> Path:
+        path = root / "codette.toml"
+        prompts = "\n".join(
+            f'{key} = "{key}"' for key in ("derive_task_id", "initial", "is_done", "keep_going", "move_to_done", "commit")
+        )
+        path.write_text(f"{body}\n[prompts]\n{prompts}\n")
+        return path
+
+    def test_loads_backend_and_claude_table(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg = load_config(self.write(Path(td), textwrap.dedent(
+                """\
+                backend = "claude"
+                [claude]
+                binary = "/opt/claude"
+                model = "opus"
+                effort = "high"
+                dangerously_skip_permissions = true
+                sticky_session = true
+                output_mode = "text"
+                extra_args = ["--add-dir", "../shared"]
+                """
+            )))
+        self.assertEqual(cfg.backend, "claude")
+        self.assertIs(cfg.agent, cfg.claude)
+        self.assertEqual(
+            (cfg.claude.binary, cfg.claude.model, cfg.claude.effort, cfg.claude.output_mode),
+            ("/opt/claude", "opus", "high", "text"),
+        )
+        self.assertTrue(cfg.claude.dangerously_skip_permissions and cfg.claude.sticky_session)
+        self.assertEqual(cfg.claude.extra_args, ["--add-dir", "../shared"])
+
+    def test_defaults_to_codex(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg = load_config(self.write(Path(td), ""))
+        self.assertEqual(cfg.backend, "codex")
+        self.assertIs(cfg.agent, cfg.codex)
+        self.assertEqual(cfg.claude, ClaudeConfig())
+
+    def test_invalid_values(self) -> None:
+        cases = {
+            'backend = "gemini"': "backend must be one of",
+            '[claude]\noutput_mode = "xml"': "claude.output_mode",
+            "[claude]\ncapacity_retry_seconds = -1": "capacity_retry_seconds",
+            '[claude]\nsticky_session = true\nresume_last_session = true\ninitial_session_id = "x"': "cannot both",
+            "[claude]\nresume_last_session = true": "sticky_session must be true",
+            "[claude]\nsticky_session = true\nno_session_persistence = true": "no_session_persistence",
+            'claude = "x"': "claude must be a TOML table",
+        }
+        for body, message in cases.items():
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as td:
+                with self.assertRaisesRegex(CodetteError, message):
+                    load_config(self.write(Path(td), body))
+
+
+class ClaudeCliTests(unittest.TestCase):
+    def apply(self, argv: list[str], **config):
+        cfg = make_config(**config)
+        apply_cli_overrides(cfg, parse_args(argv))
+        return cfg
+
+    def test_backend_flag_routes_session_and_effort(self) -> None:
+        cfg = self.apply(
+            ["--backend", "claude", "--session-id", "abc", "--reasoning-effort", "max"],
+            claude={"no_session_persistence": True},
+        )
+        self.assertEqual(cfg.backend, "claude")
+        self.assertEqual(cfg.claude.initial_session_id, "abc")
+        self.assertTrue(cfg.claude.sticky_session)
+        self.assertFalse(cfg.claude.no_session_persistence)
+        self.assertEqual(cfg.claude.effort, "max")
+        self.assertIsNone(cfg.codex.initial_session_id)
+        self.assertIsNone(cfg.codex.model_reasoning_effort)
+
+    def test_codex_only_flags_rejected_for_claude(self) -> None:
+        for flag in (["--best-account"], ["--account-name", "w"], ["--fast"], ["--very-fast"]):
+            with self.subTest(flag=flag), self.assertRaisesRegex(CodetteError, "only apply to the codex backend"):
+                self.apply(flag, backend="claude")
+        self.assertTrue(self.apply(["--best-account"]).codex.best_account)
+
+
+class ClaudeQueuetieTests(unittest.TestCase):
+    def query(self, cfg, override):
+        reply = json.dumps({"schema_version": 1, "ok": True, "data": {"model_override": override}})
+        with patch("codette.queuetie.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = reply
+            return task_config(cfg, Path.cwd(), "T1")
+
+    def config(self):
+        cfg = make_config(backend="claude", claude={"model": "sonnet", "effort": "low"})
+        cfg.queuetie.enabled = True
+        return cfg
+
+    def test_claude_override(self) -> None:
+        cfg = self.config()
+        selected = self.query(cfg, {"provider": "claude", "spec": '{"model":"claude-opus-5-5[1m]","effort":"max"}'})
+        self.assertEqual((selected.claude.model, selected.claude.effort), ("claude-opus-5-5[1m]", "max"))
+        self.assertEqual((cfg.claude.model, cfg.claude.effort), ("sonnet", "low"))
+        partial = self.query(cfg, {"provider": "claude", "spec": '{"effort":"high"}'})
+        self.assertEqual((partial.claude.model, partial.claude.effort), ("sonnet", "high"))
+
+    def test_provider_must_match_backend(self) -> None:
+        with self.assertRaisesRegex(CodetteError, "must use provider 'claude'"):
+            self.query(self.config(), {"provider": "codex", "spec": '{"model":"gpt"}'})
+        with self.assertRaisesRegex(CodetteError, "model and/or effort only"):
+            self.query(self.config(), {"provider": "claude", "spec": '{"model_reasoning_effort":"max"}'})
+
+
+class ClaudeEndToEndTests(unittest.TestCase):
+    def test_main_runs_task_loop_through_claude(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            work = root / "work"
+            work.mkdir()
+            (work / "TODO.md").write_text("# TODO\n\n- [ ] T-1 do it\n")
+            (work / "DONE.md").write_text("# Done\n\n")
+            fake_dir = root / "fake"
+            fake_dir.mkdir()
+            replies = [{"text": t} for t in ("T-1", "working", "y", "moved", "committed", "no_task")]
+            with FakeClaude(fake_dir, replies) as fake:
+                config = root / "codette.toml"
+                config.write_text(
+                    textwrap.dedent(
+                        f"""\
+                        backend = "claude"
+                        [claude]
+                        binary = "{fake.binary}"
+                        sticky_session = true
+                        [ui]
+                        transcript_enabled = false
+                        [prompts]
+                        derive_task_id = "derive"
+                        initial = "initial {{task_id}}"
+                        is_done = "is_done {{task_id}}"
+                        keep_going = "keep_going {{task_id}}"
+                        move_to_done = "move {{task_id}}"
+                        commit = "commit {{task_id}}"
+                        """
+                    )
+                )
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                    code = main(["--config", str(config), "--work-dir", str(work), "--max-tasks", "1"])
+                calls = fake.calls()
+            events = [json.loads(line) for line in (work / ".codette_events.jsonl").read_text().splitlines()]
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [c["prompt"] for c in calls], ["derive", "initial T-1", "is_done T-1", "move T-1", "commit T-1"]
+        )
+        self.assertTrue(all(c["argv"][c["argv"].index("--resume") + 1] == "sess-0" for c in calls[1:]))
+        self.assertEqual([e["codex_command_mode"] for e in events], ["exec"] + ["resume"] * 4)
+
+    def test_checkpoint_records_backend(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "cp.json"
+            store = CheckpointStore(path)
+            store.save(PersistedRunState(session_id="s", backend="claude"))
+            self.assertEqual(store.load().backend, "claude")
+            path.write_text('{"version": 1, "session_id": "legacy"}')
+            self.assertEqual(store.load().backend, "codex")
+
+    def test_checkpoint_session_from_other_backend_is_not_resumed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            work = root / "work"
+            work.mkdir()
+            (work / "TODO.md").write_text("# TODO\n")
+            (work / "DONE.md").write_text("# Done\n")
+            CheckpointStore(work / ".codette_checkpoint.json").save(
+                PersistedRunState(session_id="codex-thread", consumed_initial_resume=True)
+            )
+            fake_dir = root / "fake"
+            fake_dir.mkdir()
+            with FakeClaude(fake_dir, [{"text": "no_task"}]) as fake:
+                config = root / "codette.toml"
+                config.write_text(
+                    f'backend = "claude"\n[claude]\nbinary = "{fake.binary}"\nsticky_session = true\n'
+                    '[ui]\ntranscript_enabled = false\n[prompts]\n'
+                    + "\n".join(
+                        f'{k} = "{k}"'
+                        for k in ("derive_task_id", "initial", "is_done", "keep_going", "move_to_done", "commit")
+                    )
+                    + "\n"
+                )
+                stderr = io.StringIO()
+                with redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+                    main(["--config", str(config), "--work-dir", str(work)])
+                calls = fake.calls()
+        self.assertNotIn("--resume", calls[0]["argv"])
+        self.assertIn("belongs to the codex backend", stderr.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

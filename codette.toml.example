@@ -1,3 +1,7 @@
+# Agent backend: "codex" (codex exec, configured in [codex]) or
+# "claude" (Claude Code's claude -p, configured in [claude]).
+backend = "codex"
+
 [queuetie]
 enabled = false
 # Executable name on PATH or an absolute path to the queuetie launcher.
@@ -43,6 +47,32 @@ dangerously_bypass_approvals_and_sandbox = true
 sticky_session = true
 # initial_session_id = "019c8152-f034-75f0-adf8-68efef4177bd"
 resume_last_session = false
+
+[claude]
+# Used when `backend = "claude"` (or `--backend claude`). Each turn runs
+# `claude -p --output-format stream-json --verbose` with the prompt on stdin.
+binary = "claude"
+# Optional model alias or full name, e.g. "opus", "sonnet", "claude-opus-5-5".
+# model = "opus"
+# Optional effort level passed as `--effort`: low, medium, high, xhigh, max.
+# effort = "high"
+# Pass --dangerously-skip-permissions so Claude can edit and run commands unattended.
+dangerously_skip_permissions = true
+# Optional --permission-mode, e.g. "acceptEdits" (alternative to skipping permissions).
+# permission_mode = "acceptEdits"
+# "json" prints only final messages; "text" streams each assistant message live.
+output_mode = "text"
+# Maximum elapsed seconds for overload/server-error retries (0 disables retries).
+capacity_retry_seconds = 900
+# Extra args passed to every `claude -p` call, e.g. ["--add-dir", "../shared"].
+extra_args = []
+# Session controls mirror [codex]: sticky_session resumes one conversation via
+# `--resume <session-id>`; resume_last_session uses `--continue` for the first turn.
+sticky_session = true
+# initial_session_id = "2c1f0e7a-0000-4000-8000-000000000000"
+resume_last_session = false
+# Set true to pass --no-session-persistence (incompatible with sticky_session).
+no_session_persistence = false
 
 [behavior]
 max_keep_going = 200

@@ -3,11 +3,12 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from .config import AppConfig
+from .common import CodetteError
+from .config import BACKENDS, AppConfig
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Codette TODO.md items with codex exec prompts configured in TOML.")
+    parser = argparse.ArgumentParser(description="Codette TODO.md items with codex exec or claude -p prompts configured in TOML.")
     parser.add_argument(
         "--config",
         default="codette.toml",
@@ -25,9 +26,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional hard cap on tasks to process in this run (0 = unlimited)",
     )
     parser.add_argument(
+        "--backend",
+        choices=list(BACKENDS),
+        default=None,
+        help="Agent backend to drive: codex exec or claude -p (overrides top-level backend)",
+    )
+    parser.add_argument(
         "--session-id",
         default=None,
-        help="Override codex.initial_session_id from config for this run",
+        help="Override the active backend's initial_session_id from config for this run",
     )
     account_group = parser.add_mutually_exclusive_group()
     account_group.add_argument(
@@ -43,7 +50,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--reasoning-effort",
         default=None,
-        help="Override codex.model_reasoning_effort from config for this run (e.g. low, medium, high, xhigh)",
+        help=(
+            "Override codex.model_reasoning_effort or claude.effort from config for this run "
+            "(e.g. low, medium, high, xhigh)"
+        ),
     )
     speed_group = parser.add_mutually_exclusive_group()
     speed_group.add_argument(
@@ -138,10 +148,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def apply_cli_overrides(cfg: AppConfig, args: argparse.Namespace) -> None:
+    if args.backend:
+        cfg.backend = args.backend
+    if cfg.backend == "claude":
+        codex_only = [
+            flag
+            for flag, used in (
+                ("--account-name", args.account_name is not None),
+                ("--best-account", args.best_account),
+                ("--fast", args.fast),
+                ("--very-fast", args.very_fast),
+            )
+            if used
+        ]
+        if codex_only:
+            raise CodetteError(f"{', '.join(codex_only)} only apply to the codex backend")
     if args.session_id:
-        cfg.codex.initial_session_id = args.session_id
-        cfg.codex.resume_last_session = False
-        cfg.codex.sticky_session = True
+        cfg.agent.initial_session_id = args.session_id
+        cfg.agent.resume_last_session = False
+        cfg.agent.sticky_session = True
+        cfg.claude.no_session_persistence = False
     if args.account_name is not None:
         cfg.codex.account_name = args.account_name.strip()
         cfg.codex.best_account = False
@@ -149,7 +175,10 @@ def apply_cli_overrides(cfg: AppConfig, args: argparse.Namespace) -> None:
         cfg.codex.account_name = None
         cfg.codex.best_account = True
     if args.reasoning_effort:
-        cfg.codex.model_reasoning_effort = args.reasoning_effort.strip()
+        if cfg.backend == "claude":
+            cfg.claude.effort = args.reasoning_effort.strip()
+        else:
+            cfg.codex.model_reasoning_effort = args.reasoning_effort.strip()
     if args.fast:
         cfg.codex.extra_args.extend(["-c", 'service_tier="fast"'])
     if args.very_fast:
