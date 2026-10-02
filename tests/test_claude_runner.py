@@ -9,6 +9,8 @@ import tempfile
 import textwrap
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,6 +20,7 @@ from codette.burn_down import main
 from codette.checkpoint import CheckpointStore, PersistedRunState
 from codette.claude_runner import (
     SubprocessClaudeRunner,
+    parse_usage_reset_time,
     agent_command_mode,
     build_claude_command,
     claude_assistant_text,
@@ -26,12 +29,13 @@ from codette.claude_runner import (
 )
 from codette.cli import apply_cli_overrides, parse_args
 from codette.codex_runner import MockCodexRunner, SessionState, SubprocessCodexRunner
-from codette.common import CodetteError, StopController
+from codette.common import CodetteError, StopAfterTurn, StopController
 from codette.config import ClaudeConfig, load_config
 from codette.queuetie import task_config
 
 # Emits stream-json events modelled on `claude -p --output-format stream-json --verbose`.
-# Each scripted reply is {"text": ...} or {"error": code, "status": http_status, "text": ...}.
+# Each scripted reply is {"text": ...} or {"error": code, "status": http_status, "text": ...};
+# "resets_at" adds a rejected rate_limit_event with that epoch reset time.
 FAKE_CLAUDE = textwrap.dedent(
     """\
     #!{python}
@@ -50,6 +54,9 @@ FAKE_CLAUDE = textwrap.dedent(
     emit = lambda event: print(json.dumps(event), flush=True)
     print("[claude-code:diagnostic] not json", flush=True)
     emit({{"type": "system", "subtype": "init", "session_id": session}})
+    if "resets_at" in reply:
+        emit({{"type": "rate_limit_event", "session_id": session,
+              "rate_limit_info": {{"status": "rejected", "resetsAt": reply["resets_at"]}}}})
     assistant = {{"type": "assistant", "session_id": session,
                  "message": {{"content": [{{"type": "thinking", "thinking": ""}},
                                           {{"type": "text", "text": reply.get("text", "")}}]}}}}
@@ -145,6 +152,25 @@ class ClaudeCommandTests(unittest.TestCase):
         self.assertEqual(claude_failure_kind(None, None, "Server is overloaded"), "capacity")
         self.assertEqual(claude_failure_kind("rate_limit", 429, ""), "usage")
         self.assertEqual(claude_failure_kind("model_not_found", 404, "no such model"), "other")
+        self.assertEqual(claude_failure_kind(None, None, "You\u2019ve hit your session limit"), "usage")
+
+    def test_parse_usage_reset_time(self) -> None:
+        la = ZoneInfo("America/Los_Angeles")
+        now = datetime(2026, 10, 1, 19, 0, tzinfo=la)
+        cases = {
+            "resets 8:40pm (America/Los_Angeles)": datetime(2026, 10, 1, 20, 40, tzinfo=la),
+            "resets 6pm (America/Los_Angeles)": datetime(2026, 10, 2, 18, 0, tzinfo=la),
+            "resets 12am (America/Los_Angeles)": datetime(2026, 10, 2, 0, 0, tzinfo=la),
+            "resets Oct 3, 8pm (America/Los_Angeles)": datetime(2026, 10, 3, 20, 0, tzinfo=la),
+            "resets Jan 2 at 9am (America/Los_Angeles)": datetime(2027, 1, 2, 9, 0, tzinfo=la),
+            "resets 8:40pm (UTC)": datetime(2026, 10, 2, 20, 40, tzinfo=ZoneInfo("UTC")),
+        }
+        for message, expected in cases.items():
+            with self.subTest(message=message):
+                self.assertEqual(parse_usage_reset_time(message, now), expected.timestamp())
+        self.assertIsNone(parse_usage_reset_time("limit hit", now))
+        self.assertIsNone(parse_usage_reset_time("resets 8:75pm", now))
+        self.assertIsNotNone(parse_usage_reset_time("resets 8pm (Not/AZone)", now))
 
     def test_make_runner_selects_backend(self) -> None:
         self.assertIsInstance(make_runner(make_config()), SubprocessCodexRunner)
@@ -202,13 +228,74 @@ class ClaudeSubprocessTests(unittest.TestCase):
                     run_turn(claude, root, "p", SessionState())
                 self.assertEqual(len(fake.calls()), 1)
 
-    def test_usage_limit_raises_without_retry(self) -> None:
+    def test_usage_limit_raises_when_retry_disabled(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             with FakeClaude(root, [{"error": "rate_limit", "status": 429, "text": "limit hit"}]) as fake:
-                claude = ClaudeConfig(binary=str(fake.binary))
+                claude = ClaudeConfig(binary=str(fake.binary), usage_limit_retry=False)
                 with self.assertRaisesRegex(CodetteError, "usage limit"):
                     run_turn(claude, root, "p", SessionState())
+                self.assertEqual(len(fake.calls()), 1)
+
+    def usage_retry(self, replies: list[dict], now: float = 1_000_000.0, **claude):
+        """Run one turn against scripted replies with time frozen; returns (reply, waits, calls, stderr)."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            stderr = io.StringIO()
+            with (
+                FakeClaude(root, replies) as fake,
+                patch("codette.claude_runner._wait_for_capacity_retry") as wait,
+                patch("codette.claude_runner.time.time", return_value=now),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(stderr),
+            ):
+                config = ClaudeConfig(binary=str(fake.binary), sticky_session=True, **claude)
+                reply = SubprocessClaudeRunner().run(config, root, "p", SessionState(), StopController(), False)
+                calls = fake.calls()
+        return reply, [c.args[0] for c in wait.call_args_list], calls, stderr.getvalue()
+
+    def test_usage_limit_waits_until_reported_reset_then_resumes_session(self) -> None:
+        limit = {"error": "rate_limit", "status": 429, "text": "You've hit your session limit", "resets_at": 1_003_600}
+        reply, waits, calls, stderr = self.usage_retry([limit, {"text": "ok"}])
+        self.assertEqual(reply, "ok")
+        self.assertEqual(len(waits), 1)
+        self.assertTrue(3600 + 30 <= waits[0] <= 3600 + 90, waits)
+        self.assertEqual([c["prompt"] for c in calls], ["p", "p"])
+        self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--resume") + 1], "sess-0")
+        self.assertIn("waiting until about", stderr)
+        self.assertEqual(stderr.count("usage limit reached"), 1)
+
+    def test_usage_limit_reset_parsed_from_message(self) -> None:
+        now = datetime(2026, 10, 1, 19, 0, tzinfo=ZoneInfo("America/Los_Angeles")).timestamp()
+        limit = {
+            "error": "rate_limit",
+            "text": "You\u2019ve hit your session limit \u00b7 resets 8:40pm (America/Los_Angeles)",
+        }
+        _reply, waits, _calls, _stderr = self.usage_retry([limit, {"text": "ok"}], now=now)
+        self.assertTrue(100 * 60 + 30 <= waits[0] <= 100 * 60 + 90, waits)
+
+    def test_usage_limit_without_reset_backs_off_exponentially(self) -> None:
+        limit = {"text": "You've hit your session limit"}
+        limit_error = {"error": "rate_limit", **limit}
+        _reply, waits, calls, _stderr = self.usage_retry([limit_error, limit_error, limit_error, {"text": "ok"}])
+        self.assertEqual(len(calls), 4)
+        self.assertTrue(60 <= waits[0] <= 90 and 120 <= waits[1] <= 180 and 240 <= waits[2] <= 360, waits)
+
+    def test_billing_error_without_reset_is_not_retried(self) -> None:
+        with self.assertRaisesRegex(CodetteError, "usage limit reached; claude -p failed \\(1\\): no credits"):
+            self.usage_retry([{"error": "billing_error", "status": 400, "text": "no credits"}, {"text": "ok"}])
+
+    def test_usage_wait_honours_stop_request(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            limit = {"error": "rate_limit", "status": 429, "text": "limit", "resets_at": 4_000_000_000}
+            with FakeClaude(root, [limit]) as fake, redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                stop = StopController()
+                with patch("codette.codex_runner.time.sleep", side_effect=lambda _s: stop.handle_sigint(2, None)):
+                    with self.assertRaises(StopAfterTurn):
+                        SubprocessClaudeRunner().run(
+                            ClaudeConfig(binary=str(fake.binary)), root, "p", SessionState(), stop, False
+                        )
                 self.assertEqual(len(fake.calls()), 1)
 
     def test_capacity_error_retries_turn_in_same_session(self) -> None:

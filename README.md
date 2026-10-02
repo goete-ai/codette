@@ -119,14 +119,20 @@ Set `backend = "claude"` at the top of the TOML (or pass `--backend claude`) to 
 instead of Codex. Each turn runs `claude -p --output-format stream-json --verbose` in the work
 directory with the prompt on stdin, configured by the `[claude]` table: `binary`, `model`, `effort`
 (`--effort`), `dangerously_skip_permissions`, `permission_mode`, `output_mode`, `extra_args`,
-`capacity_retry_seconds`, and the session controls `sticky_session`, `initial_session_id`
+`capacity_retry_seconds`, `usage_limit_retry`, and the session controls `sticky_session`, `initial_session_id`
 (`--resume`), `resume_last_session` (`--continue`), and `no_session_persistence`. Unattended runs need
 `dangerously_skip_permissions = true` or a permission mode that allows edits and commands.
 
 `--session-id` and `--reasoning-effort` apply to whichever backend is active. `--account-name`,
 `--best-account`, `--fast`, and `--very-fast` are Codex-only and are rejected with the Claude backend.
-Overloaded and server errors retry with the same jittered backoff and window as Codex capacity errors;
-usage limits (rate limit, billing) stop the run. Checkpoints record the backend, so a saved session from
+Overloaded and server errors retry with the same jittered backoff and window as Codex capacity errors.
+When Claude reports a usage limit (for example `You've hit your session limit · resets 8:40pm
+(America/Los_Angeles)`), Codette waits until the reset and retries the same turn, resuming the session
+when sticky sessions are enabled. The reset comes from the CLI's rejected `rate_limit_event` or, failing
+that, the "resets ..." text; Codette waits 30-90 seconds past it. Without a reset time it backs off
+from 1 minute, doubling to at most an hour between attempts. Waits are interruptible and continue until
+the limit clears; a usage wait restarts the capacity retry window. Billing errors with no reset time
+still stop the run. Set `claude.usage_limit_retry = false` to stop on any usage limit. Checkpoints record the backend, so a saved session from
 the other backend is not resumed. Mock mode (`codex.mock_responses_file`) works with either backend.
 With queuetie enabled, the Claude backend expects `provider = "claude"` and a spec with `model`
 and/or `effort`.

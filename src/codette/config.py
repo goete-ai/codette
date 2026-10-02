@@ -47,6 +47,7 @@ class ClaudeConfig:
     sticky_session: bool = False
     output_mode: str = "json"
     capacity_retry_seconds: int = 900
+    usage_limit_retry: bool = True
 
 
 BACKENDS = ("codex", "claude")
@@ -207,6 +208,7 @@ def _load_claude_config(claude_raw: Any) -> ClaudeConfig:
         sticky_session=bool(claude_raw.get("sticky_session", False)),
         output_mode=str(claude_raw.get("output_mode", "json")).strip().lower(),
         capacity_retry_seconds=int(claude_raw.get("capacity_retry_seconds", 900)),
+        usage_limit_retry=bool(claude_raw.get("usage_limit_retry", True)),
     )
     if claude.output_mode not in {"json", "text"}:
         raise CodetteError("claude.output_mode must be 'json' or 'text'")

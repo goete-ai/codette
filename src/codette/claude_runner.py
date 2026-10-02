@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import shlex
 import subprocess
 import time
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .codex_runner import (
     RETRYABLE_TRANSIENT_ERROR_MESSAGES,
@@ -26,6 +29,67 @@ from .ui import err
 # Values of the `error` field Claude Code sets on a failed assistant message.
 _CLAUDE_CAPACITY_ERRORS = {"overloaded", "server_error"}
 _CLAUDE_USAGE_ERRORS = {"rate_limit", "billing_error"}
+_CLAUDE_USAGE_LIMIT_MESSAGES = ("hit your session limit", "hit your limit", "usage limit")
+
+# Usage-limit waits: margin past the reported reset, and backoff when no reset time is known.
+_USAGE_RESET_MARGIN_SECONDS = (30.0, 90.0)
+_USAGE_BACKOFF_INITIAL_SECONDS = 60.0
+_USAGE_BACKOFF_MAX_SECONDS = 60.0 * 60.0
+
+_RESET_TIME_PATTERN = re.compile(
+    r"resets\s+(?:(?P<month>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?)?"
+    r"(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<ampm>am|pm)"
+    r"(?:\s*\((?P<tz>[^)]+)\))?",
+    re.IGNORECASE,
+)
+
+
+class _ClaudeUsageLimitError(CodetteError):
+    def __init__(self, detail: str, resets_at: float | None, retryable: bool) -> None:
+        super().__init__(f"Claude usage limit reached; {detail}")
+        self.detail = detail
+        self.resets_at = resets_at
+        self.retryable = retryable
+
+
+def parse_usage_reset_time(message: str, now: datetime | None = None) -> float | None:
+    """Epoch seconds of a reset like "resets 8:40pm (America/Los_Angeles)" or "resets Oct 3, 8pm"."""
+    match = _RESET_TIME_PATTERN.search(message)
+    if match is None:
+        return None
+    zone: tzinfo | None = None
+    if match["tz"]:
+        try:
+            zone = ZoneInfo(match["tz"].strip())
+        except (ZoneInfoNotFoundError, ValueError):
+            zone = None
+    current = (now or datetime.fromtimestamp(time.time()).astimezone()).astimezone(zone)
+    hour = int(match["hour"]) % 12 + (12 if match["ampm"].lower() == "pm" else 0)
+    minute = int(match["minute"] or 0)
+    if minute > 59:
+        return None
+    if match["month"]:
+        try:
+            month = datetime.strptime(match["month"][:3].title(), "%b").month
+            candidate = current.replace(month=month, day=int(match["day"]), hour=hour, minute=minute,
+                                        second=0, microsecond=0)
+        except ValueError:
+            return None
+        if candidate < current - timedelta(days=180):
+            candidate = candidate.replace(year=candidate.year + 1)
+    else:
+        candidate = current.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if candidate <= current:
+            candidate += timedelta(days=1)
+    return candidate.timestamp()
+
+
+def _format_wait(seconds: float) -> str:
+    minutes = max(int(seconds // 60), 0)
+    if minutes < 1:
+        return f"{max(seconds, 0):.0f}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m" if hours else f"{minutes}m"
 
 
 def claude_resume_selector(claude: ClaudeConfig, state: SessionState) -> str | None:
@@ -96,10 +160,22 @@ def claude_failure_kind(error_code: str | None, api_status: object, message: str
         return "usage"
     if error_code in _CLAUDE_CAPACITY_ERRORS or (isinstance(api_status, int) and api_status >= 500):
         return "capacity"
-    normalized = message.lower()
+    normalized = message.lower().replace("\u2019", "'")
+    if any(fragment in normalized for fragment in _CLAUDE_USAGE_LIMIT_MESSAGES):
+        return "usage"
     if any(fragment.lower() in normalized for fragment in RETRYABLE_TRANSIENT_ERROR_MESSAGES):
         return "capacity"
     return "other"
+
+
+def _rejected_reset_time(event: dict, previous: float | None) -> float | None:
+    info = event.get("rate_limit_info")
+    if not isinstance(info, dict) or info.get("status") != "rejected":
+        return previous
+    resets_at = info.get("resetsAt")
+    if isinstance(resets_at, (int, float)) and not isinstance(resets_at, bool) and resets_at > 0:
+        return max(float(resets_at), previous or 0.0)
+    return previous
 
 
 class SubprocessClaudeRunner:
@@ -117,11 +193,35 @@ class SubprocessClaudeRunner:
         claude = codex
         capacity_deadline: float | None = None
         backoff = 5.0
+        usage_backoff = _USAGE_BACKOFF_INITIAL_SECONDS
         while True:
             if stop_controller.requested:
                 raise StopAfterTurn("Stop requested by user")
             try:
                 return self._run_once(claude, work_dir, prompt, state, stop_controller, verbose)
+            except _ClaudeUsageLimitError as exc:
+                if stop_controller.requested:
+                    raise StopAfterTurn("Stop requested by user") from exc
+                if not claude.usage_limit_retry or not exc.retryable:
+                    raise
+                now = time.time()
+                if exc.resets_at is not None and exc.resets_at > now:
+                    delay = exc.resets_at - now + random.uniform(*_USAGE_RESET_MARGIN_SECONDS)
+                    resume = datetime.fromtimestamp(now + delay).strftime("%H:%M")
+                    when = f"until about {resume} (in {_format_wait(delay)})"
+                else:
+                    # Unknown or already-passed reset: back off and probe again.
+                    delay = random.uniform(usage_backoff, usage_backoff * 1.5)
+                    usage_backoff = min(usage_backoff * 2, _USAGE_BACKOFF_MAX_SECONDS)
+                    when = f"{_format_wait(delay)}"
+                err(
+                    f"Claude usage limit reached; waiting {when} before retrying this turn. {exc.detail}",
+                    level="warning",
+                )
+                _wait_for_capacity_retry(delay, stop_controller)
+                # A usage wait can outlast the capacity window; start it afresh.
+                capacity_deadline = None
+                backoff = 5.0
             except _ModelCapacityError as exc:
                 if stop_controller.requested:
                     raise StopAfterTurn("Stop requested by user") from exc
@@ -160,6 +260,7 @@ class SubprocessClaudeRunner:
         last_agent_message: str | None = None
         result: dict | None = None
         error_code: str | None = None
+        rejected_resets_at: float | None = None
 
         with subprocess.Popen(
             cmd,
@@ -185,6 +286,8 @@ class SubprocessClaudeRunner:
                     session_id = str(event["session_id"])
                 if event.get("type") == "assistant" and event.get("error"):
                     error_code = str(event["error"])
+                if event.get("type") == "rate_limit_event":
+                    rejected_resets_at = _rejected_reset_time(event, rejected_resets_at)
                 text = claude_assistant_text(event)
                 if text is not None:
                     last_agent_message = text
@@ -207,7 +310,13 @@ class SubprocessClaudeRunner:
             if kind == "capacity":
                 raise _ModelCapacityError(message)
             if kind == "usage":
-                raise CodetteError(f"Claude usage limit reached; {message}")
+                resets_at = rejected_resets_at or parse_usage_reset_time(detail)
+                raise _ClaudeUsageLimitError(
+                    message,
+                    resets_at=resets_at,
+                    # Billing errors (e.g. no credits) do not clear on their own unless a reset is reported.
+                    retryable=error_code != "billing_error" or resets_at is not None,
+                )
             raise CodetteError(message)
 
         final = str(result.get("result") or "").strip() or (last_agent_message or "")
