@@ -427,8 +427,10 @@ class ClaudeQueuetieTests(unittest.TestCase):
         partial = self.query(cfg, {"provider": "claude", "spec": '{"effort":"high"}'})
         self.assertEqual((partial.claude.model, partial.claude.effort), ("sonnet", "high"))
 
-    def test_provider_must_match_backend(self) -> None:
-        with self.assertRaisesRegex(CodetteError, "must use provider 'claude'"):
+    def test_provider_spec_validation(self) -> None:
+        with self.assertRaisesRegex(CodetteError, "must use provider 'codex' or 'claude'"):
+            self.query(self.config(), {"provider": "gemini", "spec": '{"model":"gpt"}'})
+        with self.assertRaisesRegex(CodetteError, "no claude equivalent"):
             self.query(self.config(), {"provider": "codex", "spec": '{"model":"gpt"}'})
         with self.assertRaisesRegex(CodetteError, "model and/or effort only"):
             self.query(self.config(), {"provider": "claude", "spec": '{"model_reasoning_effort":"max"}'})

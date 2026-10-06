@@ -134,8 +134,8 @@ from 1 minute, doubling to at most an hour between attempts. Waits are interrupt
 the limit clears; a usage wait restarts the capacity retry window. Billing errors with no reset time
 still stop the run. Set `claude.usage_limit_retry = false` to stop on any usage limit. Checkpoints record the backend, so a saved session from
 the other backend is not resumed. Mock mode (`codex.mock_responses_file`) works with either backend.
-With queuetie enabled, the Claude backend expects `provider = "claude"` and a spec with `model`
-and/or `effort`.
+With queuetie enabled, the Claude backend accepts `provider = "claude"` with a spec containing `model`
+and/or `effort`, or a `provider = "codex"` spec translated as described below.
 
 Queuetie task model overrides (opt-in):
 
@@ -158,9 +158,15 @@ with a JSON-encoded spec containing `model` and/or `model_reasoning_effort`, for
 {"provider": "codex", "spec": "{\"model\":\"gpt-6-astra\",\"model_reasoning_effort\":\"max\"}"}
 ```
 
+An override for the other provider is translated to the active backend. With the Claude backend,
+`gpt-6.1-sol` runs as `claude-opus-5-5` and `gpt-6-astra` as `claude-fable-5-1` (and the reverse
+with the Codex backend). Effort levels carry over unchanged, except Codex `none`/`minimal` become
+Claude `low`. A model with no listed equivalent is an error; the tables live in
+`src/codette/queuetie.py`.
+
 A null override uses the configured `codex.model` and `codex.model_reasoning_effort`.
 Omitted fields retain their configured defaults. Overrides never modify the defaults for later
-tasks. Other providers, unsupported specs, missing tasks, query failures, and older queuetie
+tasks. Unknown providers, unsupported specs, missing tasks, query failures, and older queuetie
 versions without `model_override` produce errors rather than silently ignoring the request.
 The example TOML files opt out; disabled integration never invokes queuetie.
 

@@ -9,6 +9,37 @@ from pathlib import Path
 from .common import CodetteError
 from .config import AppConfig
 
+EFFORT_KEYS = {"codex": "model_reasoning_effort", "claude": "effort"}
+
+# Equivalent models across backends, used when a task's override names the other provider.
+CODEX_TO_CLAUDE_MODELS = {
+    "gpt-6.1-sol": "claude-opus-5-5",
+    "gpt-6-astra": "claude-fable-5-1",
+}
+CLAUDE_TO_CODEX_MODELS = {claude: codex for codex, claude in CODEX_TO_CLAUDE_MODELS.items()}
+
+# Effort levels without a counterpart on the other backend; unlisted levels carry over unchanged.
+CODEX_TO_CLAUDE_EFFORTS = {"none": "low", "minimal": "low"}
+CLAUDE_TO_CODEX_EFFORTS: dict[str, str] = {}
+
+
+def _translate(settings: dict[str, str], provider: str, backend: str, task_id: str) -> dict[str, str]:
+    to_claude = backend == "claude"
+    models = CODEX_TO_CLAUDE_MODELS if to_claude else CLAUDE_TO_CODEX_MODELS
+    efforts = CODEX_TO_CLAUDE_EFFORTS if to_claude else CLAUDE_TO_CODEX_EFFORTS
+    translated = {}
+    if "model" in settings:
+        model = settings["model"]
+        if model not in models:
+            raise CodetteError(
+                f"Queuetie task {task_id!r}: no {backend} equivalent for {provider} model {model!r}"
+            )
+        translated["model"] = models[model]
+    effort = settings.get(EFFORT_KEYS[provider])
+    if effort is not None:
+        translated[EFFORT_KEYS[backend]] = efforts.get(effort, effort)
+    return translated
+
 
 def task_config(cfg: AppConfig, work_dir: Path, task_id: str) -> AppConfig:
     if not cfg.queuetie.enabled:
@@ -35,11 +66,12 @@ def task_config(cfg: AppConfig, work_dir: Path, task_id: str) -> AppConfig:
     override = data["model_override"]
     if override is None:
         return cfg
-    provider = cfg.backend
+    backend = cfg.backend
+    provider = override.get("provider") if isinstance(override, dict) else None
+    if provider not in EFFORT_KEYS:
+        raise CodetteError(f"Queuetie task {task_id!r} must use provider 'codex' or 'claude'")
     label = "Claude" if provider == "claude" else "Codex"
-    effort_key = "effort" if provider == "claude" else "model_reasoning_effort"
-    if not isinstance(override, dict) or override.get("provider") != provider:
-        raise CodetteError(f"Queuetie task {task_id!r} must use provider {provider!r}")
+    effort_key = EFFORT_KEYS[provider]
     spec = override.get("spec")
     try:
         settings = json.loads(spec) if isinstance(spec, str) else None
@@ -54,7 +86,9 @@ def task_config(cfg: AppConfig, work_dir: Path, task_id: str) -> AppConfig:
         pattern = r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*" if key == "model" else r"[A-Za-z0-9_-]+"
         if not isinstance(value, str) or re.fullmatch(pattern, value) is None:
             raise CodetteError(f"Queuetie task {task_id!r}: invalid {key} value")
-    if provider == "claude":
+    if provider != backend:
+        settings = _translate(settings, provider, backend, task_id)
+    if backend == "claude":
         return replace(
             cfg,
             claude=replace(

@@ -81,9 +81,45 @@ class QueuetieTests(unittest.TestCase):
                 selected = task_config(self.config(), Path.cwd(), "06.121")
                 self.assertEqual((selected.codex.model, selected.codex.model_reasoning_effort), expected)
 
+    def test_cross_provider_overrides_are_translated(self):
+        for backend, override, expected in (
+            ("claude", {"provider": "codex", "spec": '{"model":"gpt-6.1-sol","model_reasoning_effort":"max"}'},
+             ("claude-opus-5-5", "max")),
+            ("claude", {"provider": "codex", "spec": '{"model":"gpt-6-astra","model_reasoning_effort":"minimal"}'},
+             ("claude-fable-5-1", "low")),
+            ("claude", {"provider": "codex", "spec": '{"model_reasoning_effort":"high"}'}, ("default-claude", "high")),
+            ("codex", {"provider": "claude", "spec": '{"model":"claude-opus-5-5","effort":"xhigh"}'},
+             ("gpt-6.1-sol", "xhigh")),
+            ("codex", {"provider": "claude", "spec": '{"model":"claude-fable-5-1"}'}, ("gpt-6-astra", "low")),
+        ):
+            cfg = self.config()
+            cfg.backend = backend
+            cfg.claude.model, cfg.claude.effort = "default-claude", "medium"
+            with self.subTest(backend=backend, override=override), patch(
+                "codette.queuetie.subprocess.run", return_value=reply(override)
+            ):
+                selected = task_config(cfg, Path.cwd(), "T1")
+                if backend == "claude":
+                    actual = (selected.claude.model, selected.claude.effort)
+                    self.assertEqual(selected.codex, cfg.codex)
+                else:
+                    actual = (selected.codex.model, selected.codex.model_reasoning_effort)
+                    self.assertEqual(selected.claude, cfg.claude)
+                self.assertEqual(actual, expected)
+
+    def test_cross_provider_unknown_model_fails(self):
+        cfg = self.config()
+        cfg.backend = "claude"
+        override = {"provider": "codex", "spec": '{"model":"gpt-unknown"}'}
+        with patch("codette.queuetie.subprocess.run", return_value=reply(override)):
+            with self.assertRaisesRegex(CodetteError, "no claude equivalent"):
+                task_config(cfg, Path.cwd(), "T1")
+
     def test_invalid_explicit_overrides_fail(self):
         for override in (
             {"provider": "claude", "spec": "model"},
+            {"provider": "gemini", "spec": '{"model":"x"}'},
+            {"provider": "claude", "spec": '{"model_reasoning_effort":"max"}'},
             {"provider": "codex", "spec": "model;unknown=x"},
             {"provider": "codex", "spec": ""},
             {"provider": "codex", "spec": '{"model_reasoning_efort":"max"}'},
