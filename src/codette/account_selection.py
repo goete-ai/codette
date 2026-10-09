@@ -185,14 +185,18 @@ def best_claude_account(
     )
 
 
-def account_statuses(provider: str, binary: str, model: str | None = None) -> list[dict[str, Any]]:
-    """Per-account records from `account status --json` for "codex" or "claude"."""
+def account_statuses(
+    provider: str, binary: str, model: str | None = None, name: str | None = None
+) -> list[dict[str, Any]]:
+    """Per-account records from `account status --json` for "codex" or "claude", or for one named account."""
     if provider == "claude":
         helper, binary_env, label = claude_account_command(), "CLAUDE_BIN", "Claude"
         helper_args = ["status", "--json", *(["--model", model] if model else [])]
     else:
         helper, binary_env, label = _account_command(), "CODEX_BIN", "Codex"
         helper_args = ["status", "--json"]
+    if name is not None:
+        helper_args.append(name)
     environment = os.environ.copy()
     environment[binary_env] = binary
     try:

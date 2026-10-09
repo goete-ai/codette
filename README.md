@@ -143,15 +143,17 @@ with `CODETTE_CLAUDE_ACCOUNT_COMMAND`). With `--account-name NAME` or `--best-ac
 `claude.binary` (passed as `CLAUDE_BIN`). `--best-account` asks `claude-account best` once and keeps
 that account until it reports a usage limit. Codette then asks `best` again and retries the same turn on
 the new account right away. Managed accounts share session data, so a sticky session resumes on the new
-account. If no account is usable, Codette checks again after 1 minute, doubling to at most an hour, and
-sooner if an account that hit its limit during the turn resets first. If `best` returns an account that
-already hit its limit during this turn, Codette treats that as no usable account. Its usage may be
-stale, or the limit may be a per-model window such as `7d Fable`, which `best` does not rank.
-Usage-limit errors that cannot clear on their own, such as billing errors with no reset time, still
-rotate but stop the run if `best` returns that account again. A named account is never rotated. With
-`claude.usage_limit_retry = false`, Codette still rotates accounts but stops instead of waiting. Each
-account's own `settings.json` supplies the default model and effort, so set `claude.model` and
-`claude.effort` to keep them the same across accounts.
+account. With `claude.model` set (for example by a queuetie override), Codette asks `best --model` for
+an account with capacity for that model. When the model changes, Codette keeps the current account if it
+still has any capacity for the new model, even if another account has more, and otherwise asks `best
+--model` again. If no account is usable, Codette checks again after 1 minute, doubling to at most an
+hour, and sooner if an account that hit its limit during the turn resets first. If `best` returns an
+account that already hit its limit during this turn, Codette treats that as no usable account, since its
+usage may be stale. Usage-limit errors that cannot clear on their own, such as billing errors with no
+reset time, still rotate but stop the run if `best` returns that account again. A named account is never
+rotated. With `claude.usage_limit_retry = false`, Codette still rotates accounts but stops instead of
+waiting. Each account's own `settings.json` supplies the default model and effort, so set `claude.model`
+and `claude.effort` to keep them the same across accounts.
 
 Queuetie task model overrides (opt-in):
 
@@ -242,12 +244,13 @@ nothing, and Codex account selection never falls back to credits in this mode. U
 $20 plans, with a warning.
 
 Codette starts on the provider with more capacity (the restored session's provider on ties) and keeps
-it, rotating accounts within it as each hits its usage limit, until none of its accounts is usable. It
-then switches to the other provider. If Claude ran out because of a session (5-hour) limit, the next
-Codex account to hit its limit sends Codette back to Claude when Claude has capacity again; otherwise
-Codette stays on Codex. If neither provider has capacity, Codette checks again after 1 minute, doubling
-to at most an hour, or sooner at a known reset. Queuetie overrides apply to both backends, translated
-as described below.
+the current account until it hits its usage limit or, on Claude, has no capacity left for the task's
+model. It then chooses a provider again by capacity alone, without preferring the one it was using,
+since moving to another account loses the cached context either way. The one exception: if Claude ran
+out because of a session (5-hour) limit, the next Codex account to hit its limit sends Codette back to
+Claude whenever Claude has capacity again. If neither provider has capacity, Codette checks again after
+1 minute, doubling to at most an hour, or sooner at a known reset. Queuetie overrides apply to both
+backends, translated as described below, so a task that requests Astra runs Fable on Claude.
 
 Sessions do not carry across providers. Each provider keeps its own sticky session, which resumes when
 Codette returns to it. The first prompt after a switch tells the agent that work may have continued in a

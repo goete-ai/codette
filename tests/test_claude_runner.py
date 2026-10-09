@@ -74,12 +74,25 @@ FAKE_CLAUDE = textwrap.dedent(
 
 
 # Stands in for `claude-account`: `best` prints the next scripted name from best.json (null means no
-# usable account), and `run NAME -- ARGS` execs $CLAUDE_BIN with FAKE_ACCOUNT=NAME.
+# usable account), `status --json ... NAME` reports NAME as usable unless status.json maps it to false
+# (or to an error string), and `run NAME -- ARGS` execs $CLAUDE_BIN with FAKE_ACCOUNT=NAME. Every call's
+# arguments are appended to helper.jsonl.
 FAKE_ACCOUNT_HELPER = textwrap.dedent(
     """\
     #!{python}
     import json, os, sys
     root = os.environ["FAKE_CLAUDE_DIR"]
+    if sys.argv[1] != "run":
+        with open(os.path.join(root, "helper.jsonl"), "a") as fh:
+            fh.write(json.dumps(sys.argv[1:]) + "\\n")
+    if sys.argv[1] == "status":
+        path = os.path.join(root, "status.json")
+        usable = json.load(open(path)) if os.path.exists(path) else {{}}
+        name = sys.argv[-1]
+        value = usable.get(name, True)
+        error = value if isinstance(value, str) else None
+        print(json.dumps({{"accounts": [{{"name": name, "usable": value is True, "error": error}}]}}))
+        sys.exit(0)
     if sys.argv[1] == "best":
         picks = json.load(open(os.path.join(root, "best.json")))
         counter = os.path.join(root, "best_count")

@@ -56,8 +56,9 @@ class ProviderSelector:
 
     A provider's juice is the sum, over its usable accounts, of the weekly remaining fraction times the
     plan's multiplier. Codex accounts usable only through spending credits count for nothing. The selector
-    starts on the provider with the most juice and stays there while it has any. When Claude runs out
-    because of a session (5-hour) limit, the next exhausted Codex account switches back to Claude.
+    starts on the provider with the most juice and chooses again, by juice alone, whenever an account runs
+    out. When Claude runs out because of a session (5-hour) limit, the next exhausted Codex account switches
+    back to Claude.
     """
 
     def __init__(
@@ -100,19 +101,20 @@ class ProviderSelector:
         other = "claude" if current == "codex" else "codex"
         err(str(exc), level="warning")
         if exc.depleted:
-            if current == "codex" and self.return_to_claude and self.juice(cfg, "claude") > 0:
+            # Moving to another account forfeits its cached context either way, so there is no reason to
+            # prefer the current provider: choose afresh, except for the return to Claude.
+            juice = self._juice_all(cfg)
+            if current == "codex" and self.return_to_claude and juice["claude"] > 0:
                 self.return_to_claude = False
                 self._switch("claude", state)
                 return
-            if self.juice(cfg, current) > 0:
-                err(f"{_LABELS[current]} has other accounts with capacity; retrying this turn.", level="muted")
-                return
-        if self.juice(cfg, other) > 0:
-            if current == "claude" and exc.session_limited:
-                self.return_to_claude = True
-            self._switch(other, state)
-            return
-        self._switch(self._choose(cfg, stop_controller, preferred=current, resets_at=exc.resets_at), state)
+        else:
+            # No account of the current provider is usable, whatever its status reports.
+            juice = {current: 0.0, other: self.juice(cfg, other)}
+        backend = self._choose(cfg, stop_controller, preferred=current, resets_at=exc.resets_at, juice=juice)
+        if current == "claude" and backend == "codex" and exc.session_limited:
+            self.return_to_claude = True
+        self._switch(backend, state)
 
     def juice(self, cfg: AppConfig, provider: str) -> float:
         agent = cfg.claude if provider == "claude" else cfg.codex
@@ -139,6 +141,9 @@ class ProviderSelector:
             multiplier = 1.0
         return max(0.0, min(float(remaining), 100.0)) / 100.0 * multiplier
 
+    def _juice_all(self, cfg: AppConfig) -> dict[str, float]:
+        return {provider: self.juice(cfg, provider) for provider in BACKENDS}
+
     def _choose(
         self,
         cfg: AppConfig,
@@ -146,10 +151,12 @@ class ProviderSelector:
         *,
         preferred: str,
         resets_at: float | None = None,
+        juice: dict[str, float] | None = None,
     ) -> str:
-        """The provider with the most juice, waiting while neither has any."""
+        """The provider with the most juice (preferring ``preferred`` on ties), waiting while neither has any."""
         while True:
-            juice = {provider: self.juice(cfg, provider) for provider in BACKENDS}
+            if juice is None:
+                juice = self._juice_all(cfg)
             best = max(BACKENDS, key=lambda provider: (juice[provider], provider == preferred))
             summary = ", ".join(f"{_LABELS[provider]} {juice[provider]:.2f}" for provider in BACKENDS)
             if juice[best] > 0:
@@ -166,6 +173,7 @@ class ProviderSelector:
                 level="warning",
             )
             _wait_for_capacity_retry(delay, stop_controller)
+            juice = None
 
     def _switch(self, backend: str, state: SessionState) -> None:
         if backend != state.backend:

@@ -180,8 +180,8 @@ class SelectorTests(unittest.TestCase):
 
     def test_weekly_limit_switch_does_not_return_early(self) -> None:
         chooser, _ = selector(
-            claude=[[account("max_20x", 0, usable=False)], [account("max_20x", 90)]],
-            codex=[[account("pro", 50)]],
+            claude=[[account("max_20x", 0, usable=False)], [account("max_20x", 40)]],
+            codex=[[account("pro", 50)], [account("pro", 45)]],
         )
         chooser.backend = "claude"
         state = SessionState(backend="claude")
@@ -195,6 +195,7 @@ class SelectorTests(unittest.TestCase):
             )
             self.assertEqual(chooser.backend, "codex")
             self.assertFalse(chooser.return_to_claude)
+            # Claude 8 against Codex 9: without the return rule, capacity decides.
             chooser.handle_exhausted(
                 ProviderExhaustedError("codex", "Codex account a hit its usage limit.", depleted=True),
                 cfg,
@@ -203,26 +204,42 @@ class SelectorTests(unittest.TestCase):
             )
         self.assertEqual(chooser.backend, "codex")
 
-    def test_depleted_account_stays_on_provider_with_other_capacity(self) -> None:
-        chooser, _ = selector(claude=[[account("max_20x", 60)]], codex=[[account("pro", 90)]])
-        chooser.backend = "claude"
-        state = SessionState(backend="claude", session_id="s")
-        with quiet():
-            chooser.handle_exhausted(
-                ProviderExhaustedError("claude", "a hit its limit", depleted=True, session_limited=True),
-                make_config(),
-                state,
-                StopController(),
-            )
-        self.assertEqual((chooser.backend, state.session_id), ("claude", "s"))
-        self.assertFalse(chooser.return_to_claude)
+    def test_depleted_account_chooses_provider_by_capacity_alone(self) -> None:
+        for claude_weekly, codex_weekly, expected in ((60, 90, "codex"), (90, 60, "claude")):
+            with self.subTest(claude=claude_weekly, codex=codex_weekly):
+                chooser, _ = selector(
+                    claude=[[account("max_20x", claude_weekly)]], codex=[[account("pro", codex_weekly)]]
+                )
+                for current in ("claude", "codex"):
+                    chooser.backend = current
+                    state = SessionState(backend=current, session_id="s")
+                    with quiet():
+                        chooser.handle_exhausted(
+                            ProviderExhaustedError(current, "a hit its limit", depleted=True),
+                            make_config(),
+                            state,
+                            StopController(),
+                        )
+                    self.assertEqual(chooser.backend, expected)
+                    self.assertEqual(state.session_id, "s" if current == expected else None)
+
+    def test_session_limit_sets_return_only_when_leaving_claude(self) -> None:
+        for codex_weekly, expected, returns in ((90, "codex", True), (10, "claude", False)):
+            with self.subTest(codex=codex_weekly):
+                chooser, _ = selector(claude=[[account("max_20x", 60)]], codex=[[account("pro", codex_weekly)]])
+                chooser.backend = "claude"
+                with quiet():
+                    chooser.handle_exhausted(
+                        ProviderExhaustedError("claude", "a hit its limit", depleted=True, session_limited=True),
+                        make_config(),
+                        SessionState(backend="claude"),
+                        StopController(),
+                    )
+                self.assertEqual((chooser.backend, chooser.return_to_claude), (expected, returns))
 
     def test_waits_while_neither_provider_has_capacity(self) -> None:
         empty = [account("pro", 0, usable=False)]
-        chooser, _ = selector(
-            claude=[empty, empty, [account("max_20x", 70)]],
-            codex=[empty, empty, empty],
-        )
+        chooser, _ = selector(claude=[empty, [account("max_20x", 70)]], codex=[empty])
         chooser.backend = "claude"
         state = SessionState(backend="claude")
         with (
@@ -341,6 +358,70 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(runner.run(cfg.claude, Path.cwd(), "p", SessionState(), StopController(), False), "claude")
         codex.assert_called_once()
         claude.assert_called_once()
+
+
+class ModelCapacityTests(unittest.TestCase):
+    def turns(self, models, best, status=None, **claude):
+        """Run one turn per model through the fake helper; returns (results or errors, accounts, helper calls)."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            helper = root / "account"
+            helper.write_text(FAKE_ACCOUNT_HELPER.format(python=sys.executable))
+            helper.chmod(helper.stat().st_mode | stat.S_IEXEC)
+            (root / "best.json").write_text(json.dumps(best))
+            (root / "status.json").write_text(json.dumps(status or {}))
+            outcomes = []
+            with (
+                FakeClaude(root, [{"text": "ok"}]) as fake,
+                patch.dict(os.environ, {"CODETTE_CLAUDE_ACCOUNT_COMMAND": str(helper)}),
+                redirect_stdout(io.StringIO()),
+                quiet(),
+            ):
+                runner, state = SubprocessClaudeRunner(), SessionState()
+                for model in models:
+                    config = ClaudeConfig(binary=str(fake.binary), best_account=True, model=model, **claude)
+                    try:
+                        outcomes.append(runner.run(config, root, "p", state, StopController(), False))
+                    except ProviderExhaustedError as exc:
+                        outcomes.append(exc)
+                accounts = [call["account"] for call in fake.calls()]
+            helper_log = root / "helper.jsonl"
+            calls = [json.loads(line) for line in helper_log.read_text().splitlines()] if helper_log.exists() else []
+        return outcomes, accounts, calls
+
+    def test_keeps_account_while_it_has_capacity_for_the_model(self) -> None:
+        outcomes, accounts, calls = self.turns([None, "claude-fable-5-1", "claude-fable-5-1", None], ["a", "b"])
+        self.assertEqual(outcomes, ["ok"] * 4)
+        self.assertEqual(accounts, ["a"] * 4)
+        # One check when the model changes; none for a repeat or for the default model.
+        self.assertEqual(calls, [["best"], ["status", "--json", "--model", "claude-fable-5-1", "a"]])
+
+    def test_reselects_for_the_model_when_account_has_none_left(self) -> None:
+        outcomes, accounts, calls = self.turns(["claude-opus-5-5", "claude-fable-5-1"], ["a", "b"], {"a": False})
+        self.assertEqual((outcomes, accounts), (["ok", "ok"], ["a", "b"]))
+        self.assertEqual(
+            calls,
+            [
+                ["best", "--model", "claude-opus-5-5"],
+                ["status", "--json", "--model", "claude-fable-5-1", "a"],
+                ["best", "--model", "claude-fable-5-1"],
+            ],
+        )
+
+    def test_unreadable_status_keeps_account(self) -> None:
+        outcomes, accounts, _ = self.turns([None, "fable"], ["a", "b"], {"a": "Timed out"})
+        self.assertEqual((outcomes, accounts), (["ok", "ok"], ["a", "a"]))
+
+    def test_best_provider_reports_missing_model_capacity_to_the_selector(self) -> None:
+        outcomes, accounts, calls = self.turns(
+            [None, "fable", "fable"], ["a", "b"], {"a": False}, best_provider=True
+        )
+        self.assertEqual(outcomes[0], "ok")
+        self.assertIsInstance(outcomes[1], ProviderExhaustedError)
+        self.assertEqual((outcomes[1].provider, outcomes[1].depleted), ("claude", True))
+        self.assertIn("Claude account a has no fable capacity left", str(outcomes[1]))
+        self.assertEqual((outcomes[2], accounts), ("ok", ["a", "b"]))
+        self.assertEqual(calls[-1], ["best", "--model", "fable"])
 
 
 class HelperTests(unittest.TestCase):

@@ -11,7 +11,12 @@ from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .account_selection import NoAvailableAccountError, best_claude_account, claude_account_command
+from .account_selection import (
+    NoAvailableAccountError,
+    account_statuses,
+    best_claude_account,
+    claude_account_command,
+)
 from .codex_runner import (
     RETRYABLE_TRANSIENT_ERROR_MESSAGES,
     CodexRunner,
@@ -195,8 +200,10 @@ def _rejected_reset_time(event: dict, previous: float | None) -> float | None:
 
 class SubprocessClaudeRunner:
     def __init__(self) -> None:
-        # With --best-account, the selected account is kept across turns until it hits a usage limit.
+        # With --best-account, the selected account is kept across turns until it hits a usage limit or
+        # has no capacity left for the turn's model.
         self._best_account: str | None = None
+        self._best_account_model: str | None = None
         self._announced_account: str | None = None
         # With --best-account, accounts that hit a usage limit during the current logical turn,
         # which with --best-provider can span several run() calls.
@@ -210,8 +217,11 @@ class SubprocessClaudeRunner:
         elif not claude.best_account:
             return None
         else:
+            if self._best_account is not None and claude.model and claude.model != self._best_account_model:
+                self._check_model_capacity(claude, self._best_account)
             if self._best_account is None:
                 self._best_account, diagnostics = best_claude_account(claude.binary, model=claude.model)
+                self._best_account_model = claude.model
                 for diagnostic in diagnostics:
                     err(f"Claude account helper: {diagnostic}", level="warning")
             account = self._best_account
@@ -219,6 +229,20 @@ class SubprocessClaudeRunner:
             err(f"Using Claude account: {account}", level="muted")
             self._announced_account = account
         return account
+
+    def _check_model_capacity(self, claude: ClaudeConfig, account: str) -> None:
+        """Keep the current account while it has capacity for the turn's model; otherwise choose again."""
+        records = account_statuses("claude", claude.binary, claude.model, name=account)
+        record = records[0] if records else {}
+        if record.get("usable") is not False or record.get("error"):
+            # Usable, or unreadable right now: keep it, and let a usage limit decide.
+            self._best_account_model = claude.model
+            return
+        self._best_account = None
+        message = f"Claude account {account} has no {claude.model} capacity left"
+        if claude.best_provider:
+            raise ProviderExhaustedError("claude", f"{message}.", depleted=True)
+        err(f"{message}; re-querying best for it.", level="warning")
 
     def run(
         self,
