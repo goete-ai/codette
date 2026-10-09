@@ -40,12 +40,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     account_group.add_argument(
         "--account-name",
         default=None,
-        help="Use a named account resolved by the Codex account helper",
+        help="Use a named account managed by the active backend's account helper",
     )
     account_group.add_argument(
         "--best-account",
         action="store_true",
-        help="Select the managed Codex account with the most usable capacity and keep it until usage exhaustion",
+        help=(
+            "Select the managed account with the most usable capacity, keep it until usage exhaustion, "
+            "then rotate to the next best account"
+        ),
     )
     parser.add_argument(
         "--reasoning-effort",
@@ -154,8 +157,6 @@ def apply_cli_overrides(cfg: AppConfig, args: argparse.Namespace) -> None:
         codex_only = [
             flag
             for flag, used in (
-                ("--account-name", args.account_name is not None),
-                ("--best-account", args.best_account),
                 ("--fast", args.fast),
                 ("--very-fast", args.very_fast),
             )
@@ -169,11 +170,11 @@ def apply_cli_overrides(cfg: AppConfig, args: argparse.Namespace) -> None:
         cfg.agent.sticky_session = True
         cfg.claude.no_session_persistence = False
     if args.account_name is not None:
-        cfg.codex.account_name = args.account_name.strip()
-        cfg.codex.best_account = False
+        cfg.agent.account_name = args.account_name.strip()
+        cfg.agent.best_account = False
     if args.best_account:
-        cfg.codex.account_name = None
-        cfg.codex.best_account = True
+        cfg.agent.account_name = None
+        cfg.agent.best_account = True
     if args.reasoning_effort:
         if cfg.backend == "claude":
             cfg.claude.effort = args.reasoning_effort.strip()

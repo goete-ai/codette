@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import random
 import re
 import shlex
@@ -10,6 +11,7 @@ from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .account_selection import NoAvailableAccountError, best_claude_account, claude_account_command
 from .codex_runner import (
     RETRYABLE_TRANSIENT_ERROR_MESSAGES,
     CodexRunner,
@@ -179,6 +181,29 @@ def _rejected_reset_time(event: dict, previous: float | None) -> float | None:
 
 
 class SubprocessClaudeRunner:
+    def __init__(self) -> None:
+        # With --best-account, the selected account is kept across turns until it hits a usage limit.
+        self._best_account: str | None = None
+        self._announced_account: str | None = None
+
+    def _select_account(self, claude: ClaudeConfig) -> str | None:
+        if claude.account_name is not None:
+            account = claude.account_name.strip()
+            if not account:
+                raise CodetteError("--account-name cannot be empty")
+        elif not claude.best_account:
+            return None
+        else:
+            if self._best_account is None:
+                self._best_account, diagnostics = best_claude_account(claude.binary)
+                for diagnostic in diagnostics:
+                    err(f"Claude account helper: {diagnostic}", level="warning")
+            account = self._best_account
+        if account != self._announced_account:
+            err(f"Using Claude account: {account}", level="muted")
+            self._announced_account = account
+        return account
+
     def run(
         self,
         codex: AgentConfig,
@@ -194,14 +219,60 @@ class SubprocessClaudeRunner:
         capacity_deadline: float | None = None
         backoff = 5.0
         usage_backoff = _USAGE_BACKOFF_INITIAL_SECONDS
+        # With --best-account, accounts that hit a usage limit during this turn.
+        exhausted: dict[str, _ClaudeUsageLimitError] = {}
         while True:
             if stop_controller.requested:
                 raise StopAfterTurn("Stop requested by user")
+            account: str | None = None
             try:
-                return self._run_once(claude, work_dir, prompt, state, stop_controller, verbose)
+                account = self._select_account(claude)
+                if account in exhausted:
+                    # Its usage is stale, or the limit is one `best` does not rank, such as a
+                    # per-model weekly window.
+                    self._best_account = None
+                    limit = exhausted[account]
+                    if not limit.retryable:
+                        raise CodetteError(str(limit)) from limit
+                    raise NoAvailableAccountError(
+                        f"claude-account best chose {account}, which hit its usage limit during this turn"
+                    )
+                return self._run_once(claude, work_dir, prompt, state, stop_controller, verbose, account)
+            except NoAvailableAccountError as exc:
+                if not claude.usage_limit_retry:
+                    raise
+                now = time.time()
+                delay = random.uniform(usage_backoff, usage_backoff * 1.5)
+                usage_backoff = min(usage_backoff * 2, _USAGE_BACKOFF_MAX_SECONDS)
+                resets = [
+                    limit.resets_at
+                    for limit in exhausted.values()
+                    if limit.resets_at is not None and limit.resets_at > now
+                ]
+                if resets:
+                    delay = min(delay, min(resets) - now + random.uniform(*_USAGE_RESET_MARGIN_SECONDS))
+                err(
+                    f"No Claude accounts are currently usable; checking again in {_format_wait(delay)}. {exc}",
+                    level="warning",
+                )
+                _wait_for_capacity_retry(delay, stop_controller)
+                exhausted.clear()
+                capacity_deadline = None
+                backoff = 5.0
             except _ClaudeUsageLimitError as exc:
                 if stop_controller.requested:
                     raise StopAfterTurn("Stop requested by user") from exc
+                if claude.best_account and account is not None:
+                    # Rotate; the session resumes under the next account because managed
+                    # accounts share session data.
+                    self._best_account = None
+                    exhausted[account] = exc
+                    err(
+                        f"Claude account {account} hit its usage limit; re-querying best and retrying "
+                        f"this turn. {exc.detail}",
+                        level="warning",
+                    )
+                    continue
                 if not claude.usage_limit_retry or not exc.retryable:
                     raise
                 now = time.time()
@@ -248,8 +319,14 @@ class SubprocessClaudeRunner:
         state: SessionState,
         stop_controller: StopController,
         verbose: bool,
+        account: str | None = None,
     ) -> str:
         cmd = build_claude_command(claude, state)
+        environment: dict[str, str] | None = None
+        if account is not None:
+            # The account helper sets CLAUDE_CONFIG_DIR for the account and execs $CLAUDE_BIN.
+            cmd = [str(claude_account_command()), "run", account, "--", *cmd[1:]]
+            environment = {**os.environ, "CLAUDE_BIN": claude.binary}
         if verbose:
             err(f"$ {' '.join(shlex.quote(c) for c in cmd)} < prompt", level="muted")
             err(f"Prompt:\n{prompt}\n", level="muted")
@@ -270,6 +347,7 @@ class SubprocessClaudeRunner:
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
+            env=environment,
         ) as proc:
             assert proc.stdin is not None and proc.stdout is not None
             try:

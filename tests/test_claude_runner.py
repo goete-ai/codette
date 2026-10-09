@@ -48,7 +48,8 @@ FAKE_CLAUDE = textwrap.dedent(
     prompt = sys.stdin.read()
     argv = sys.argv[1:]
     with open(os.path.join(root, "calls.jsonl"), "a") as fh:
-        fh.write(json.dumps({{"argv": argv, "prompt": prompt, "cwd": os.getcwd()}}) + "\\n")
+        fh.write(json.dumps({{"argv": argv, "prompt": prompt, "cwd": os.getcwd(),
+                             "account": os.environ.get("FAKE_ACCOUNT")}}) + "\\n")
     reply = replies[min(index, len(replies) - 1)]
     session = argv[argv.index("--resume") + 1] if "--resume" in argv else "sess-" + str(index)
     emit = lambda event: print(json.dumps(event), flush=True)
@@ -67,6 +68,32 @@ FAKE_CLAUDE = textwrap.dedent(
     emit({{"type": "result", "subtype": "success", "is_error": is_error, "session_id": session,
           "result": reply.get("text", ""), "api_error_status": reply.get("status")}})
     sys.exit(1 if is_error else 0)
+    """
+)
+
+
+# Stands in for `claude-account`: `best` prints the next scripted name from best.json (null means no
+# usable account), and `run NAME -- ARGS` execs $CLAUDE_BIN with FAKE_ACCOUNT=NAME.
+FAKE_ACCOUNT_HELPER = textwrap.dedent(
+    """\
+    #!{python}
+    import json, os, sys
+    root = os.environ["FAKE_CLAUDE_DIR"]
+    if sys.argv[1] == "best":
+        picks = json.load(open(os.path.join(root, "best.json")))
+        counter = os.path.join(root, "best_count")
+        index = int(open(counter).read()) if os.path.exists(counter) else 0
+        open(counter, "w").write(str(index + 1))
+        pick = picks[min(index, len(picks) - 1)]
+        if pick is None:
+            print("claude-account: error: No managed Claude Code account is currently usable.", file=sys.stderr)
+            sys.exit(2)
+        print(pick)
+        sys.exit(0)
+    assert sys.argv[1] == "run" and sys.argv[3] == "--", sys.argv
+    os.environ["FAKE_ACCOUNT"] = sys.argv[2]
+    binary = os.environ["CLAUDE_BIN"]
+    os.execv(binary, [binary, *sys.argv[4:]])
     """
 )
 
@@ -298,6 +325,108 @@ class ClaudeSubprocessTests(unittest.TestCase):
                         )
                 self.assertEqual(len(fake.calls()), 1)
 
+    def account_run(self, replies: list[dict], best: list[str | None], turns: int = 1, **claude):
+        """Run turns through a fake account helper with time frozen; returns (replies, waits, calls, bests, stderr)."""
+        now = 1_000_000.0
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            helper = root / "account"
+            helper.write_text(FAKE_ACCOUNT_HELPER.format(python=sys.executable))
+            helper.chmod(helper.stat().st_mode | stat.S_IEXEC)
+            (root / "best.json").write_text(json.dumps(best))
+            stderr = io.StringIO()
+            with (
+                FakeClaude(root, replies) as fake,
+                patch.dict(os.environ, {"CODETTE_CLAUDE_ACCOUNT_COMMAND": str(helper)}),
+                patch("codette.claude_runner._wait_for_capacity_retry") as wait,
+                patch("codette.claude_runner.time.time", return_value=now),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(stderr),
+            ):
+                config = ClaudeConfig(binary=str(fake.binary), sticky_session=True, **claude)
+                runner, state = SubprocessClaudeRunner(), SessionState()
+                results = [runner.run(config, root, "p", state, StopController(), False) for _ in range(turns)]
+                calls = fake.calls()
+            best_count = root / "best_count"
+            bests = int(best_count.read_text()) if best_count.exists() else 0
+        return results, [c.args[0] for c in wait.call_args_list], calls, bests, stderr.getvalue()
+
+    def test_best_account_rotates_on_usage_limit_and_resumes_session(self) -> None:
+        limit = {"error": "rate_limit", "status": 429, "text": "You've hit your session limit", "resets_at": 1_003_600}
+        results, waits, calls, bests, stderr = self.account_run(
+            [limit, {"text": "ok"}, {"text": "again"}], ["a", "b"], turns=2, best_account=True
+        )
+        self.assertEqual(results, ["ok", "again"])
+        self.assertEqual(waits, [])
+        self.assertEqual([c["account"] for c in calls], ["a", "b", "b"])
+        self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--resume") + 1], "sess-0")
+        self.assertEqual(bests, 2)
+        self.assertIn("Claude account a hit its usage limit; re-querying best", stderr)
+
+    def test_no_usable_account_waits_then_requeries_best(self) -> None:
+        limit = {"error": "rate_limit", "status": 429, "text": "limit", "resets_at": 1_100_000}
+        results, waits, calls, bests, stderr = self.account_run(
+            [limit, {"text": "ok"}], ["a", None, "a"], best_account=True
+        )
+        self.assertEqual(results, ["ok"])
+        self.assertEqual(len(waits), 1)
+        self.assertTrue(60 <= waits[0] <= 90, waits)
+        self.assertEqual([c["account"] for c in calls], ["a", "a"])
+        self.assertEqual(bests, 3)
+        self.assertIn("No Claude accounts are currently usable", stderr)
+
+    def test_no_usable_account_wait_is_bounded_by_known_reset(self) -> None:
+        limit = {"error": "rate_limit", "status": 429, "text": "limit", "resets_at": 1_000_001}
+        with patch("codette.claude_runner.random.uniform", side_effect=lambda low, _high: low):
+            _results, waits, _calls, _bests, _stderr = self.account_run(
+                [limit, {"text": "ok"}], ["a", None, "a"], best_account=True
+            )
+        self.assertEqual(waits, [1 + 30])
+
+    def test_best_choosing_an_account_that_already_failed_waits_like_no_usable_account(self) -> None:
+        # e.g. a per-model weekly limit that `claude-account best` does not rank.
+        limit = {"error": "rate_limit", "status": 429, "text": "limit", "resets_at": 1_500_000}
+        results, waits, calls, bests, stderr = self.account_run(
+            [limit, limit, {"text": "ok"}], ["a"], best_account=True
+        )
+        self.assertEqual(results, ["ok"])
+        self.assertEqual(len(waits), 2)
+        self.assertTrue(60 <= waits[0] <= 90 and 120 <= waits[1] <= 180, waits)
+        self.assertEqual([c["account"] for c in calls], ["a", "a", "a"])
+        self.assertEqual(bests, 5)
+        self.assertIn("best chose a, which hit its usage limit during this turn", stderr)
+
+    def test_best_choosing_an_account_with_billing_error_stops(self) -> None:
+        billing = {"error": "billing_error", "status": 400, "text": "no credits"}
+        with self.assertRaisesRegex(CodetteError, "usage limit reached; claude -p failed \\(1\\): no credits"):
+            self.account_run([billing, {"text": "ok"}], ["a"], best_account=True)
+
+    def test_billing_error_rotates_to_another_account(self) -> None:
+        billing = {"error": "billing_error", "status": 400, "text": "no credits"}
+        results, waits, calls, _bests, _stderr = self.account_run(
+            [billing, {"text": "ok"}], ["a", "b"], best_account=True
+        )
+        self.assertEqual(results, ["ok"])
+        self.assertEqual(waits, [])
+        self.assertEqual([c["account"] for c in calls], ["a", "b"])
+
+    def test_named_account_runs_through_helper_without_rotation(self) -> None:
+        limit = {"error": "rate_limit", "status": 429, "text": "limit", "resets_at": 1_003_600}
+        results, waits, calls, bests, _stderr = self.account_run([limit, {"text": "ok"}], ["a"], account_name="w")
+        self.assertEqual(results, ["ok"])
+        self.assertEqual(len(waits), 1)
+        self.assertEqual([c["account"] for c in calls], ["w", "w"])
+        self.assertEqual(bests, 0)
+
+    def test_no_usable_account_raises_when_retry_disabled(self) -> None:
+        with self.assertRaisesRegex(CodetteError, "currently usable"):
+            self.account_run([{"text": "ok"}], [None], best_account=True, usage_limit_retry=False)
+
+    def test_without_account_selection_runs_claude_directly(self) -> None:
+        _results, _waits, calls, bests, _stderr = self.account_run([{"text": "ok"}], ["a"])
+        self.assertEqual([c["account"] for c in calls], [None])
+        self.assertEqual(bests, 0)
+
     def test_capacity_error_retries_turn_in_same_session(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -400,10 +529,18 @@ class ClaudeCliTests(unittest.TestCase):
         self.assertIsNone(cfg.codex.model_reasoning_effort)
 
     def test_codex_only_flags_rejected_for_claude(self) -> None:
-        for flag in (["--best-account"], ["--account-name", "w"], ["--fast"], ["--very-fast"]):
+        for flag in (["--fast"], ["--very-fast"]):
             with self.subTest(flag=flag), self.assertRaisesRegex(CodetteError, "only apply to the codex backend"):
                 self.apply(flag, backend="claude")
         self.assertTrue(self.apply(["--best-account"]).codex.best_account)
+
+    def test_account_flags_apply_to_active_backend(self) -> None:
+        cfg = self.apply(["--best-account"], backend="claude")
+        self.assertTrue(cfg.claude.best_account)
+        self.assertFalse(cfg.codex.best_account)
+        cfg = self.apply(["--account-name", " w "], backend="claude")
+        self.assertEqual((cfg.claude.account_name, cfg.claude.best_account), ("w", False))
+        self.assertIsNone(cfg.codex.account_name)
 
 
 class ClaudeQueuetieTests(unittest.TestCase):

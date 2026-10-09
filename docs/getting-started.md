@@ -8,6 +8,7 @@ This guide gets a first Codette run working in one pass, including a safe dry-ru
 - Git available on `PATH`.
 - Codex CLI available (or a mock responses file for offline/test runs).
 - Optional for account selection: `codex-account`, or set `CODETTE_ACCOUNT_COMMAND`.
+- Optional for Claude account selection: `claude-account`, or set `CODETTE_CLAUDE_ACCOUNT_COMMAND`.
 - A working directory that contains a `TODO.md` task list.
 - Optional for integration testing: `tmux`.
 

@@ -9,6 +9,7 @@ from typing import MutableMapping
 from .common import CodetteError
 
 _ACCOUNT_COMMAND_ENV = "CODETTE_ACCOUNT_COMMAND"
+_CLAUDE_ACCOUNT_COMMAND_ENV = "CODETTE_CLAUDE_ACCOUNT_COMMAND"
 
 
 class NoAvailableAccountError(CodetteError):
@@ -31,6 +32,13 @@ def _account_command() -> Path:
     return Path("codex-account")
 
 
+def claude_account_command() -> Path:
+    configured = os.environ.get(_CLAUDE_ACCOUNT_COMMAND_ENV)
+    if configured:
+        return Path(configured).expanduser()
+    return Path("claude-account")
+
+
 def _error_detail(process: subprocess.CompletedProcess[str]) -> str:
     output = process.stderr.strip() or process.stdout.strip()
     if not output:
@@ -43,12 +51,15 @@ def _run_account_helper(
     helper: Path,
     helper_args: list[str],
     *,
-    codex_binary: str,
+    binary: str,
     result_description: str,
+    label: str = "Codex",
+    binary_env: str = "CODEX_BIN",
+    no_usable_message: str = "No managed Codex account is currently usable.",
 ) -> tuple[str, tuple[str, ...]]:
     command = [str(helper), *helper_args]
     environment = os.environ.copy()
-    environment["CODEX_BIN"] = codex_binary
+    environment[binary_env] = binary
 
     try:
         process = subprocess.run(
@@ -59,18 +70,16 @@ def _run_account_helper(
             env=environment,
         )
     except OSError as exc:
-        raise CodetteError(f"Could not run Codex account helper {helper}: {exc}") from exc
+        raise CodetteError(f"Could not run {label} account helper {helper}: {exc}") from exc
 
     if process.returncode != 0:
-        if helper_args == ["best"] and "No managed Codex account is currently usable." in (
-            process.stderr + process.stdout
-        ):
-            raise NoAvailableAccountError(f"Codex account helper failed: {_error_detail(process)}")
-        raise CodetteError(f"Codex account helper failed: {_error_detail(process)}")
+        if helper_args == ["best"] and no_usable_message in process.stderr + process.stdout:
+            raise NoAvailableAccountError(f"{label} account helper failed: {_error_detail(process)}")
+        raise CodetteError(f"{label} account helper failed: {_error_detail(process)}")
 
     stdout_lines = [line.strip() for line in process.stdout.splitlines() if line.strip()]
     if not stdout_lines:
-        raise CodetteError(f"Codex account helper returned no {result_description}")
+        raise CodetteError(f"{label} account helper returned no {result_description}")
 
     # The launcher can print one-time virtualenv bootstrap output before the
     # account implementation prints its single-line result.
@@ -92,7 +101,7 @@ def _resolve_account_home(
     home_output, diagnostics = _run_account_helper(
         helper,
         ["home", account_name],
-        codex_binary=codex_binary,
+        binary=codex_binary,
         result_description="CODEX_HOME",
     )
     candidate = Path(home_output).expanduser()
@@ -131,7 +140,7 @@ def resolve_codex_account(
         selected_name, diagnostics = _run_account_helper(
             helper,
             ["best"],
-            codex_binary=codex_binary,
+            binary=codex_binary,
             result_description="account name",
         )
 
@@ -145,4 +154,17 @@ def resolve_codex_account(
     return AccountResolution(
         codex_home=codex_home,
         diagnostics=diagnostics + home_diagnostics,
+    )
+
+
+def best_claude_account(claude_binary: str, account_command: Path | None = None) -> tuple[str, tuple[str, ...]]:
+    """Name of the managed Claude Code account with the most usable capacity, plus helper diagnostics."""
+    return _run_account_helper(
+        account_command or claude_account_command(),
+        ["best"],
+        binary=claude_binary,
+        result_description="account name",
+        label="Claude",
+        binary_env="CLAUDE_BIN",
+        no_usable_message="No managed Claude Code account is currently usable.",
     )

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from codette.account_selection import NoAvailableAccountError, resolve_codex_account
+from codette.account_selection import NoAvailableAccountError, best_claude_account, resolve_codex_account
 from codette.common import CodetteError
 
 
@@ -24,6 +24,32 @@ class AccountSelectionTests(unittest.TestCase):
             ):
                 with self.assertRaises(CodetteError) as caught:
                     resolve_codex_account(account_name=None, best_account=True, codex_binary="codex")
+                self.assertEqual(isinstance(caught.exception, NoAvailableAccountError), retryable)
+
+    def test_claude_best_uses_claude_helper_and_binary(self) -> None:
+        completed = subprocess.CompletedProcess([], 0, stdout="bootstrap\nwork\n", stderr="warning: x: logged out\n")
+        with (
+            patch.dict(os.environ, {"CODETTE_CLAUDE_ACCOUNT_COMMAND": "/tools/claude-account"}),
+            patch("codette.account_selection.subprocess.run", return_value=completed) as run,
+        ):
+            self.assertEqual(
+                best_claude_account("/opt/claude"), ("work", ("bootstrap", "warning: x: logged out"))
+            )
+        self.assertEqual(run.call_args.args[0], ["/tools/claude-account", "best"])
+        self.assertEqual(run.call_args.kwargs["env"]["CLAUDE_BIN"], "/opt/claude")
+
+    def test_claude_best_only_no_usable_accounts_is_retryable(self) -> None:
+        for message, retryable in (
+            ("claude-account: error: No managed Claude Code account is currently usable.", True),
+            ("claude-account: error: No managed Claude Code accounts found.", False),
+            ("account: No managed Codex account is currently usable.", False),
+        ):
+            with self.subTest(message=message), patch(
+                "codette.account_selection.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 2, stdout="", stderr=message),
+            ):
+                with self.assertRaisesRegex(CodetteError, "Claude account helper failed") as caught:
+                    best_claude_account("claude", account_command=Path("/tools/claude-account"))
                 self.assertEqual(isinstance(caught.exception, NoAvailableAccountError), retryable)
 
     def test_named_account_uses_home_verb_and_configured_codex_binary(self) -> None:

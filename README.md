@@ -123,8 +123,8 @@ directory with the prompt on stdin, configured by the `[claude]` table: `binary`
 (`--resume`), `resume_last_session` (`--continue`), and `no_session_persistence`. Unattended runs need
 `dangerously_skip_permissions = true` or a permission mode that allows edits and commands.
 
-`--session-id` and `--reasoning-effort` apply to whichever backend is active. `--account-name`,
-`--best-account`, `--fast`, and `--very-fast` are Codex-only and are rejected with the Claude backend.
+`--session-id`, `--reasoning-effort`, `--account-name`, and `--best-account` apply to whichever
+backend is active. `--fast` and `--very-fast` are Codex-only and are rejected with the Claude backend.
 Overloaded and server errors retry with the same jittered backoff and window as Codex capacity errors.
 When Claude reports a usage limit (for example `You've hit your session limit · resets 8:40pm
 (America/Los_Angeles)`), Codette waits until the reset and retries the same turn, resuming the session
@@ -136,6 +136,22 @@ still stop the run. Set `claude.usage_limit_retry = false` to stop on any usage 
 the other backend is not resumed. Mock mode (`codex.mock_responses_file`) works with either backend.
 With queuetie enabled, the Claude backend accepts `provider = "claude"` with a spec containing `model`
 and/or `effort`, or a `provider = "codex"` spec translated as described below.
+
+Claude account selection uses the `claude-account` helper at `claude-account` (override
+with `CODETTE_CLAUDE_ACCOUNT_COMMAND`). With `--account-name NAME` or `--best-account`, each turn runs
+`claude-account run NAME -- <claude args>`, which sets that account's `CLAUDE_CONFIG_DIR` and runs
+`claude.binary` (passed as `CLAUDE_BIN`). `--best-account` asks `claude-account best` once and keeps
+that account until it reports a usage limit. Codette then asks `best` again and retries the same turn on
+the new account right away. Managed accounts share session data, so a sticky session resumes on the new
+account. If no account is usable, Codette checks again after 1 minute, doubling to at most an hour, and
+sooner if an account that hit its limit during the turn resets first. If `best` returns an account that
+already hit its limit during this turn, Codette treats that as no usable account. Its usage may be
+stale, or the limit may be a per-model window such as `7d Fable`, which `best` does not rank.
+Usage-limit errors that cannot clear on their own, such as billing errors with no reset time, still
+rotate but stop the run if `best` returns that account again. A named account is never rotated. With
+`claude.usage_limit_retry = false`, Codette still rotates accounts but stops instead of waiting. Each
+account's own `settings.json` supplies the default model and effort, so set `claude.model` and
+`claude.effort` to keep them the same across accounts.
 
 Queuetie task model overrides (opt-in):
 

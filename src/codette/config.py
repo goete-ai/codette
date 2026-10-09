@@ -48,6 +48,8 @@ class ClaudeConfig:
     output_mode: str = "json"
     capacity_retry_seconds: int = 900
     usage_limit_retry: bool = True
+    account_name: str | None = None
+    best_account: bool = False
 
 
 BACKENDS = ("codex", "claude")
