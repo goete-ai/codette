@@ -24,6 +24,7 @@ from .event_log import EventLogger
 from .guardrails import audit_commit_scope
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import (
+    BACKENDS,
     AgentConfig,
     AppConfig,
     BehaviorConfig,
@@ -36,6 +37,7 @@ from .config import (
     UiConfig,
     load_config,
 )
+from .provider_selection import ProviderSelector
 from .parsing import (
     format_prompt,
     normalize_single_token,
@@ -150,9 +152,14 @@ def main(argv: list[str] | None = None) -> int:
     stop_controller = StopController()
     signal.signal(signal.SIGINT, stop_controller.handle_sigint)
     state = SessionState(backend=cfg.backend)
+    if cfg.best_provider and cfg.codex.mock_responses_file is None:
+        cfg.provider_selector = ProviderSelector()
     persisted = checkpoint_store.load()
     if persisted is not None:
-        if persisted.backend == cfg.backend:
+        if cfg.provider_selector is not None and persisted.backend in BACKENDS:
+            # The selector switches away, keeping this session, if the other provider has more capacity.
+            state.backend = persisted.backend
+        if persisted.backend == state.backend:
             state.session_id = persisted.session_id
             state.consumed_initial_resume = persisted.consumed_initial_resume
         elif persisted.session_id:

@@ -31,6 +31,8 @@ class CodexConfig:
     account_name: str | None = None
     best_account: bool = False
     capacity_retry_seconds: int = 900
+    # Set by --best-provider: report exhausted accounts to the provider selector instead of waiting.
+    best_provider: bool = False
 
 
 @dataclass
@@ -50,6 +52,8 @@ class ClaudeConfig:
     usage_limit_retry: bool = True
     account_name: str | None = None
     best_account: bool = False
+    # Set by --best-provider: report exhausted accounts to the provider selector instead of waiting.
+    best_provider: bool = False
 
 
 BACKENDS = ("codex", "claude")
@@ -147,6 +151,10 @@ class AppConfig:
     queuetie: QueuetieConfig = field(default_factory=QueuetieConfig)
     backend: str = "codex"
     claude: ClaudeConfig = field(default_factory=ClaudeConfig)
+    # --best-provider: switch between Codex and Claude as their accounts run out. The selector is
+    # runtime state shared by every task-specific copy of this config.
+    best_provider: bool = False
+    provider_selector: Any = None
 
     @property
     def agent(self) -> AgentConfig:

@@ -35,7 +35,7 @@ from codette.queuetie import task_config
 
 # Emits stream-json events modelled on `claude -p --output-format stream-json --verbose`.
 # Each scripted reply is {"text": ...} or {"error": code, "status": http_status, "text": ...};
-# "resets_at" adds a rejected rate_limit_event with that epoch reset time.
+# "resets_at" adds a rejected rate_limit_event with that epoch reset time, and "limit_type" its rateLimitType.
 FAKE_CLAUDE = textwrap.dedent(
     """\
     #!{python}
@@ -57,7 +57,8 @@ FAKE_CLAUDE = textwrap.dedent(
     emit({{"type": "system", "subtype": "init", "session_id": session}})
     if "resets_at" in reply:
         emit({{"type": "rate_limit_event", "session_id": session,
-              "rate_limit_info": {{"status": "rejected", "resetsAt": reply["resets_at"]}}}})
+              "rate_limit_info": {{"status": "rejected", "resetsAt": reply["resets_at"],
+                                   "rateLimitType": reply.get("limit_type")}}}})
     assistant = {{"type": "assistant", "session_id": session,
                  "message": {{"content": [{{"type": "thinking", "thinking": ""}},
                                           {{"type": "text", "text": reply.get("text", "")}}]}}}}

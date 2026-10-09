@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+import random
+import time
+from dataclasses import replace
+from datetime import date
+from typing import Any, Callable
+
+from .account_selection import account_statuses
+from .claude_runner import _format_wait
+from .codex_runner import ProviderExhaustedError, SessionState, _wait_for_capacity_retry
+from .common import StopController
+from .config import BACKENDS, AppConfig
+from .ui import err
+
+# Plan capacity in units of a $20 plan, which counts the same on both providers.
+CLAUDE_PLAN_MULTIPLIERS = {
+    "pro": 1.0,  # $20
+    "max_5x": 5.0,  # $100
+    "max": 5.0,  # Max with an unreadable tier: assume the smaller one
+    "max_20x": 20.0,  # $200
+}
+CODEX_PLAN_MULTIPLIERS = {
+    "plus": 1.0,  # $20
+    "prolite": 5.0,  # $100
+    "pro": 20.0,  # $200; 10x after CODEX_PRO_20X_UNTIL
+    "promax": 25.0,  # $500
+}
+CODEX_PRO_20X_UNTIL = date(2026, 10, 29)
+CODEX_PRO_LATER_MULTIPLIER = 10.0
+
+# Waits while no provider has capacity: back off from a minute to an hour, or until a known reset.
+_WAIT_INITIAL_SECONDS = 60.0
+_WAIT_MAX_SECONDS = 60.0 * 60.0
+_RESET_MARGIN_SECONDS = (30.0, 90.0)
+
+HANDOFF_NOTE = (
+    "Note: Codette switched to you from another coding agent that ran out of usage. Work on this task may "
+    "have continued in a session you cannot see, so check the working tree (for example git status and "
+    "git diff) and the task before you continue.\n\n"
+)
+
+_LABELS = {"codex": "Codex", "claude": "Claude"}
+
+
+def plan_multiplier(provider: str, plan: str | None, today: date) -> float | None:
+    if provider == "claude":
+        return CLAUDE_PLAN_MULTIPLIERS.get(plan or "")
+    if plan == "pro" and today > CODEX_PRO_20X_UNTIL:
+        return CODEX_PRO_LATER_MULTIPLIER
+    return CODEX_PLAN_MULTIPLIERS.get(plan or "")
+
+
+class ProviderSelector:
+    """Chooses between Codex and Claude by remaining plan capacity ("juice").
+
+    A provider's juice is the sum, over its usable accounts, of the weekly remaining fraction times the
+    plan's multiplier. Codex accounts usable only through spending credits count for nothing. The selector
+    starts on the provider with the most juice and stays there while it has any. When Claude runs out
+    because of a session (5-hour) limit, the next exhausted Codex account switches back to Claude.
+    """
+
+    def __init__(
+        self,
+        statuses: Callable[[str, str, str | None], list[dict[str, Any]]] = account_statuses,
+        today: Callable[[], date] = date.today,
+    ) -> None:
+        self.backend: str | None = None
+        self.return_to_claude = False
+        self._statuses = statuses
+        self._today = today
+        self._sessions: dict[str, str | None] = {}
+        self._handoff = False
+        self._wait = _WAIT_INITIAL_SECONDS
+        self._unknown_plans: set[tuple[str, str | None]] = set()
+
+    def active_config(self, cfg: AppConfig) -> AppConfig:
+        return replace(cfg, backend=self.backend) if self.backend else cfg
+
+    def prompt(self, prompt: str) -> str:
+        return HANDOFF_NOTE + prompt if self._handoff else prompt
+
+    def succeeded(self) -> None:
+        self._handoff = False
+        self._wait = _WAIT_INITIAL_SECONDS
+
+    def prepare(self, cfg: AppConfig, state: SessionState, stop_controller: StopController) -> None:
+        """Choose the first provider, preferring the one the (possibly restored) session belongs to on ties."""
+        if self.backend is None:
+            self._switch(self._choose(cfg, stop_controller, preferred=state.backend), state)
+
+    def handle_exhausted(
+        self,
+        exc: ProviderExhaustedError,
+        cfg: AppConfig,
+        state: SessionState,
+        stop_controller: StopController,
+    ) -> None:
+        current = exc.provider
+        other = "claude" if current == "codex" else "codex"
+        err(str(exc), level="warning")
+        if exc.depleted:
+            if current == "codex" and self.return_to_claude and self.juice(cfg, "claude") > 0:
+                self.return_to_claude = False
+                self._switch("claude", state)
+                return
+            if self.juice(cfg, current) > 0:
+                err(f"{_LABELS[current]} has other accounts with capacity; retrying this turn.", level="muted")
+                return
+        if self.juice(cfg, other) > 0:
+            if current == "claude" and exc.session_limited:
+                self.return_to_claude = True
+            self._switch(other, state)
+            return
+        self._switch(self._choose(cfg, stop_controller, preferred=current, resets_at=exc.resets_at), state)
+
+    def juice(self, cfg: AppConfig, provider: str) -> float:
+        agent = cfg.claude if provider == "claude" else cfg.codex
+        model = cfg.claude.model if provider == "claude" else None
+        today = self._today()
+        return sum(self._account_juice(provider, account, today) for account in self._statuses(provider, agent.binary, model))
+
+    def _account_juice(self, provider: str, account: dict[str, Any], today: date) -> float:
+        if account.get("usable") is not True:
+            return 0.0
+        if provider == "codex" and account.get("selection") != "subscription":
+            return 0.0
+        remaining = account.get("weekly_remaining_percent")
+        if remaining is None:
+            remaining = 100  # usable with no reported window: headroom unknown
+        if isinstance(remaining, bool) or not isinstance(remaining, (int, float)):
+            return 0.0
+        plan = account.get("plan")
+        multiplier = plan_multiplier(provider, plan, today)
+        if multiplier is None:
+            if (provider, plan) not in self._unknown_plans:
+                self._unknown_plans.add((provider, plan))
+                err(f"Unknown {_LABELS[provider]} plan {plan!r}; counting it like a $20 plan.", level="warning")
+            multiplier = 1.0
+        return max(0.0, min(float(remaining), 100.0)) / 100.0 * multiplier
+
+    def _choose(
+        self,
+        cfg: AppConfig,
+        stop_controller: StopController,
+        *,
+        preferred: str,
+        resets_at: float | None = None,
+    ) -> str:
+        """The provider with the most juice, waiting while neither has any."""
+        while True:
+            juice = {provider: self.juice(cfg, provider) for provider in BACKENDS}
+            best = max(BACKENDS, key=lambda provider: (juice[provider], provider == preferred))
+            summary = ", ".join(f"{_LABELS[provider]} {juice[provider]:.2f}" for provider in BACKENDS)
+            if juice[best] > 0:
+                err(f"Plan capacity: {summary}.", level="muted")
+                return best
+            delay = random.uniform(self._wait, self._wait * 1.5)
+            self._wait = min(self._wait * 2, _WAIT_MAX_SECONDS)
+            if resets_at is not None:
+                until_reset = resets_at - time.time() + random.uniform(*_RESET_MARGIN_SECONDS)
+                if 0 < until_reset < delay:
+                    delay = until_reset
+            err(
+                f"Neither Codex nor Claude has plan capacity ({summary}); checking again in {_format_wait(delay)}.",
+                level="warning",
+            )
+            _wait_for_capacity_retry(delay, stop_controller)
+
+    def _switch(self, backend: str, state: SessionState) -> None:
+        if backend != state.backend:
+            # Sessions are not portable across backends; keep each one to resume if we return.
+            self._sessions[state.backend] = state.session_id
+            self._handoff = self._handoff or state.session_id is not None
+            state.session_id = self._sessions.get(backend)
+            state.consumed_initial_resume = True
+            state.selected_account_home = None
+            state.backend = backend
+        if backend != self.backend:
+            err(f"Using {_LABELS[backend]}.", level="info")
+        self.backend = backend

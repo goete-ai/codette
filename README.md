@@ -217,6 +217,44 @@ in-flight Codex invocation. Other Codex errors still stop the run.
 Codette sets the returned directory as `CODEX_HOME` only for that Codex subprocess. Set
 `CODETTE_ACCOUNT_COMMAND` to override the helper path. Account selection flags are mutually exclusive.
 
+Provider selection:
+
+```bash
+./run.bash --work-dir path/to/subdir --best-provider
+```
+
+`--best-provider` runs whichever of Codex and Claude has the most plan capacity left and switches
+between them as their accounts run out. It uses both account helpers, which must support
+`status --json` (and, for Claude, `best --model`). A provider's capacity is the sum, over its usable
+accounts, of the weekly remaining percentage times the plan's multiplier, in units of a $20 plan:
+
+| Plan | Multiplier |
+| --- | --- |
+| Codex Plus, Claude Pro ($20) | 1 |
+| Codex Pro Lite, Claude Max 5x ($100) | 5 |
+| Codex Pro ($200) | 20 through 2026-10-29, then 10 |
+| Claude Max 20x ($200) | 20 |
+| Codex Pro Max ($500) | 25 |
+
+Claude capacity is judged for the task's `claude.model`, so an account whose weekly window for that
+model is exhausted counts for nothing. Codex accounts usable only through spending credits count for
+nothing, and Codex account selection never falls back to credits in this mode. Unknown plans count as
+$20 plans, with a warning.
+
+Codette starts on the provider with more capacity (the restored session's provider on ties) and keeps
+it, rotating accounts within it as each hits its usage limit, until none of its accounts is usable. It
+then switches to the other provider. If Claude ran out because of a session (5-hour) limit, the next
+Codex account to hit its limit sends Codette back to Claude when Claude has capacity again; otherwise
+Codette stays on Codex. If neither provider has capacity, Codette checks again after 1 minute, doubling
+to at most an hour, or sooner at a known reset. Queuetie overrides apply to both backends, translated
+as described below.
+
+Sessions do not carry across providers. Each provider keeps its own sticky session, which resumes when
+Codette returns to it. The first prompt after a switch tells the agent that work may have continued in a
+session it cannot see and to check the working tree. Checkpoints record which provider owns the saved
+session. `--best-provider` excludes `--account-name` and `--best-account`; `--fast` and `--very-fast`
+still apply to Codex turns.
+
 Mocked invocation example (no real Codex/API calls):
 
 ```bash

@@ -50,6 +50,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "then rotate to the next best account"
         ),
     )
+    account_group.add_argument(
+        "--best-provider",
+        action="store_true",
+        help=(
+            "Run whichever of Codex and Claude has the most plan capacity left, rotating accounts within it "
+            "and switching providers when its accounts run out"
+        ),
+    )
     parser.add_argument(
         "--reasoning-effort",
         default=None,
@@ -153,7 +161,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def apply_cli_overrides(cfg: AppConfig, args: argparse.Namespace) -> None:
     if args.backend:
         cfg.backend = args.backend
-    if cfg.backend == "claude":
+    if cfg.backend == "claude" and not args.best_provider:
         codex_only = [
             flag
             for flag, used in (
@@ -175,6 +183,12 @@ def apply_cli_overrides(cfg: AppConfig, args: argparse.Namespace) -> None:
     if args.best_account:
         cfg.agent.account_name = None
         cfg.agent.best_account = True
+    if args.best_provider:
+        cfg.best_provider = True
+        for agent in (cfg.codex, cfg.claude):
+            agent.account_name = None
+            agent.best_account = True
+            agent.best_provider = True
     if args.reasoning_effort:
         if cfg.backend == "claude":
             cfg.claude.effort = args.reasoning_effort.strip()

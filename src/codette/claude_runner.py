@@ -16,6 +16,7 @@ from .codex_runner import (
     RETRYABLE_TRANSIENT_ERROR_MESSAGES,
     CodexRunner,
     MockCodexRunner,
+    ProviderExhaustedError,
     SessionState,
     SubprocessCodexRunner,
     _ModelCapacityError,
@@ -47,11 +48,15 @@ _RESET_TIME_PATTERN = re.compile(
 
 
 class _ClaudeUsageLimitError(CodetteError):
-    def __init__(self, detail: str, resets_at: float | None, retryable: bool) -> None:
+    def __init__(
+        self, detail: str, resets_at: float | None, retryable: bool, session_limited: bool = False
+    ) -> None:
         super().__init__(f"Claude usage limit reached; {detail}")
         self.detail = detail
         self.resets_at = resets_at
         self.retryable = retryable
+        # The 5-hour session window, which resets within hours, rather than a weekly one.
+        self.session_limited = session_limited
 
 
 def parse_usage_reset_time(message: str, now: datetime | None = None) -> float | None:
@@ -170,6 +175,14 @@ def claude_failure_kind(error_code: str | None, api_status: object, message: str
     return "other"
 
 
+def _rejected_limit_type(event: dict) -> str | None:
+    info = event.get("rate_limit_info")
+    if not isinstance(info, dict) or info.get("status") != "rejected":
+        return None
+    limit_type = info.get("rateLimitType")
+    return limit_type if isinstance(limit_type, str) else None
+
+
 def _rejected_reset_time(event: dict, previous: float | None) -> float | None:
     info = event.get("rate_limit_info")
     if not isinstance(info, dict) or info.get("status") != "rejected":
@@ -185,6 +198,9 @@ class SubprocessClaudeRunner:
         # With --best-account, the selected account is kept across turns until it hits a usage limit.
         self._best_account: str | None = None
         self._announced_account: str | None = None
+        # With --best-account, accounts that hit a usage limit during the current logical turn,
+        # which with --best-provider can span several run() calls.
+        self._exhausted: dict[str, _ClaudeUsageLimitError] = {}
 
     def _select_account(self, claude: ClaudeConfig) -> str | None:
         if claude.account_name is not None:
@@ -195,7 +211,7 @@ class SubprocessClaudeRunner:
             return None
         else:
             if self._best_account is None:
-                self._best_account, diagnostics = best_claude_account(claude.binary)
+                self._best_account, diagnostics = best_claude_account(claude.binary, model=claude.model)
                 for diagnostic in diagnostics:
                     err(f"Claude account helper: {diagnostic}", level="warning")
             account = self._best_account
@@ -219,8 +235,7 @@ class SubprocessClaudeRunner:
         capacity_deadline: float | None = None
         backoff = 5.0
         usage_backoff = _USAGE_BACKOFF_INITIAL_SECONDS
-        # With --best-account, accounts that hit a usage limit during this turn.
-        exhausted: dict[str, _ClaudeUsageLimitError] = {}
+        exhausted = self._exhausted
         while True:
             if stop_controller.requested:
                 raise StopAfterTurn("Stop requested by user")
@@ -237,8 +252,12 @@ class SubprocessClaudeRunner:
                     raise NoAvailableAccountError(
                         f"claude-account best chose {account}, which hit its usage limit during this turn"
                     )
-                return self._run_once(claude, work_dir, prompt, state, stop_controller, verbose, account)
+                response = self._run_once(claude, work_dir, prompt, state, stop_controller, verbose, account)
+                exhausted.clear()
+                return response
             except NoAvailableAccountError as exc:
+                if claude.best_provider:
+                    raise self._unavailable(exc) from exc
                 if not claude.usage_limit_retry:
                     raise
                 now = time.time()
@@ -267,6 +286,14 @@ class SubprocessClaudeRunner:
                     # accounts share session data.
                     self._best_account = None
                     exhausted[account] = exc
+                    if claude.best_provider:
+                        raise ProviderExhaustedError(
+                            "claude",
+                            f"Claude account {account} hit its usage limit. {exc.detail}",
+                            depleted=True,
+                            resets_at=exc.resets_at,
+                            session_limited=exc.session_limited,
+                        ) from exc
                     err(
                         f"Claude account {account} hit its usage limit; re-querying best and retrying "
                         f"this turn. {exc.detail}",
@@ -311,6 +338,19 @@ class SubprocessClaudeRunner:
                 err(f"Transient Claude error; retrying this turn in {delay:.1f}s. {exc}", level="warning")
                 _wait_for_capacity_retry(delay, stop_controller)
 
+    def _unavailable(self, exc: NoAvailableAccountError) -> ProviderExhaustedError:
+        """No Claude account is usable; forget this turn's exhausted accounts so a later return retries them."""
+        limits = list(self._exhausted.values())
+        self._exhausted.clear()
+        resets = [limit.resets_at for limit in limits if limit.resets_at is not None]
+        return ProviderExhaustedError(
+            "claude",
+            f"No Claude account is usable. {exc}",
+            depleted=False,
+            resets_at=min(resets) if resets else None,
+            session_limited=any(limit.session_limited for limit in limits),
+        )
+
     def _run_once(
         self,
         claude: ClaudeConfig,
@@ -338,6 +378,7 @@ class SubprocessClaudeRunner:
         result: dict | None = None
         error_code: str | None = None
         rejected_resets_at: float | None = None
+        rejected_type: str | None = None
 
         with subprocess.Popen(
             cmd,
@@ -366,6 +407,7 @@ class SubprocessClaudeRunner:
                     error_code = str(event["error"])
                 if event.get("type") == "rate_limit_event":
                     rejected_resets_at = _rejected_reset_time(event, rejected_resets_at)
+                    rejected_type = _rejected_limit_type(event) or rejected_type
                 text = claude_assistant_text(event)
                 if text is not None:
                     last_agent_message = text
@@ -394,6 +436,7 @@ class SubprocessClaudeRunner:
                     resets_at=resets_at,
                     # Billing errors (e.g. no credits) do not clear on their own unless a reset is reported.
                     retryable=error_code != "billing_error" or resets_at is not None,
+                    session_limited=rejected_type == "five_hour" or "session limit" in detail.lower(),
                 )
             raise CodetteError(message)
 
@@ -415,10 +458,32 @@ def agent_command_mode(cfg: AppConfig, state: SessionState) -> str:
     return codex_command_mode(agent, state)
 
 
+class ProviderRunner:
+    """Runs each turn on the backend whose config it is given, for --best-provider."""
+
+    def __init__(self) -> None:
+        self._codex = SubprocessCodexRunner()
+        self._claude = SubprocessClaudeRunner()
+
+    def run(
+        self,
+        codex: AgentConfig,
+        work_dir: Path,
+        prompt: str,
+        state: SessionState,
+        stop_controller: StopController,
+        verbose: bool,
+    ) -> str:
+        runner: CodexRunner = self._claude if isinstance(codex, ClaudeConfig) else self._codex
+        return runner.run(codex, work_dir, prompt, state, stop_controller, verbose)
+
+
 def make_runner(cfg: AppConfig) -> CodexRunner:
     """Runner for the configured backend; its run() takes ``cfg.agent``."""
     if cfg.codex.mock_responses_file is not None:
         return MockCodexRunner(cfg.codex)
+    if cfg.best_provider:
+        return ProviderRunner()
     if cfg.backend == "claude":
         return SubprocessClaudeRunner()
     return SubprocessCodexRunner()

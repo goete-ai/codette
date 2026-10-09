@@ -66,7 +66,6 @@ def task_config(cfg: AppConfig, work_dir: Path, task_id: str) -> AppConfig:
     override = data["model_override"]
     if override is None:
         return cfg
-    backend = cfg.backend
     provider = override.get("provider") if isinstance(override, dict) else None
     if provider not in EFFORT_KEYS:
         raise CodetteError(f"Queuetie task {task_id!r} must use provider 'codex' or 'claude'")
@@ -86,8 +85,13 @@ def task_config(cfg: AppConfig, work_dir: Path, task_id: str) -> AppConfig:
         pattern = r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*" if key == "model" else r"[A-Za-z0-9_-]+"
         if not isinstance(value, str) or re.fullmatch(pattern, value) is None:
             raise CodetteError(f"Queuetie task {task_id!r}: invalid {key} value")
-    if provider != backend:
-        settings = _translate(settings, provider, backend, task_id)
+    # With --best-provider a task can run on either backend, so configure both.
+    for backend in EFFORT_KEYS if cfg.best_provider else (cfg.backend,):
+        cfg = _apply(cfg, backend, settings if provider == backend else _translate(settings, provider, backend, task_id))
+    return cfg
+
+
+def _apply(cfg: AppConfig, backend: str, settings: dict[str, str]) -> AppConfig:
     if backend == "claude":
         return replace(
             cfg,

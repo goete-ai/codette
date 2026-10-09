@@ -443,6 +443,28 @@ class _UsageLimitError(CodetteError):
     pass
 
 
+class ProviderExhaustedError(CodetteError):
+    """With --best-provider, the active provider ran out of usage; the provider selector decides what next.
+
+    ``depleted`` means one account hit its limit and others may remain; otherwise no account is usable.
+    """
+
+    def __init__(
+        self,
+        provider: str,
+        message: str,
+        *,
+        depleted: bool,
+        resets_at: float | None = None,
+        session_limited: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.provider = provider
+        self.depleted = depleted
+        self.resets_at = resets_at
+        self.session_limited = session_limited
+
+
 class _ModelCapacityError(CodetteError):
     pass
 
@@ -501,6 +523,9 @@ class SubprocessCodexRunner:
     def __init__(self) -> None:
         self._account_home_cache: AccountHomeCache = {}
         self._best_account_home: Path | None = None
+        # Usage-limit failures per account during the current logical turn, which with
+        # --best-provider can span several run() calls.
+        self._failures: dict[Path, int] = {}
 
     def run(
         self,
@@ -513,7 +538,7 @@ class SubprocessCodexRunner:
     ) -> str:
         if not isinstance(codex, CodexConfig):
             raise CodetteError("Internal error: Codex runner received a non-Codex backend config")
-        failures: dict[Path, int] = {}
+        failures = self._failures
         capacity_deadline: float | None = None
         capacity_error: _ModelCapacityError | None = None
         backoff = 5.0
@@ -526,8 +551,13 @@ class SubprocessCodexRunner:
                     f"Transient error retry window exhausted ({codex.capacity_retry_seconds}s). {capacity_error}"
                 ) from capacity_error
             try:
-                return self._run_once(codex, work_dir, prompt, state, stop_controller, verbose)
-            except NoAvailableAccountError:
+                response = self._run_once(codex, work_dir, prompt, state, stop_controller, verbose)
+                failures.clear()
+                return response
+            except NoAvailableAccountError as exc:
+                if codex.best_provider:
+                    failures.clear()
+                    raise ProviderExhaustedError("codex", f"No Codex account is usable. {exc}", depleted=False) from exc
                 if not codex.best_account:
                     raise
                 err(
@@ -569,9 +599,21 @@ class SubprocessCodexRunner:
                 home = state.selected_account_home
                 failures[home] = failures.get(home, 0) + 1
                 if failures[home] >= 2:
+                    if codex.best_provider:
+                        failures.clear()
+                        raise ProviderExhaustedError(
+                            "codex",
+                            f"Codex account {home} hit its usage limit twice during this turn; "
+                            f"the account helper may report stale usage. {exc}",
+                            depleted=False,
+                        ) from exc
                     raise CodetteError(
                         f"Account {home} hit its usage limit twice while retrying the same turn; "
                         f"stopping to prevent a retry loop. The account helper may report stale usage. {exc}"
+                    ) from exc
+                if codex.best_provider:
+                    raise ProviderExhaustedError(
+                        "codex", f"Codex account {home} hit its usage limit. {exc}", depleted=True
                     ) from exc
                 err(f"Account {home} hit its usage limit; re-querying best and retrying this turn.", level="warning")
 
@@ -593,6 +635,8 @@ class SubprocessCodexRunner:
                 best_account=codex.best_account,
                 codex_binary=codex.binary,
                 home_cache=self._account_home_cache,
+                # Spending credits are not plan capacity; switch providers instead of using them.
+                no_credits=codex.best_provider,
             )
             if codex.best_account and account is not None:
                 self._best_account_home = account.codex_home

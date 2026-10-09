@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import MutableMapping
+from typing import Any, MutableMapping
 
 from .common import CodetteError
 
 _ACCOUNT_COMMAND_ENV = "CODETTE_ACCOUNT_COMMAND"
 _CLAUDE_ACCOUNT_COMMAND_ENV = "CODETTE_CLAUDE_ACCOUNT_COMMAND"
+
+# Errors from `account best` meaning no account is usable right now, as opposed to a setup problem.
+_CODEX_NO_USABLE_MESSAGES = (
+    "No managed Codex account is currently usable.",
+    "No managed non-Free Codex account has usable subscription capacity",
+)
+_CLAUDE_NO_USABLE_MESSAGES = ("No managed Claude Code account is currently usable",)
 
 
 class NoAvailableAccountError(CodetteError):
@@ -55,7 +63,7 @@ def _run_account_helper(
     result_description: str,
     label: str = "Codex",
     binary_env: str = "CODEX_BIN",
-    no_usable_message: str = "No managed Codex account is currently usable.",
+    no_usable_messages: tuple[str, ...] = _CODEX_NO_USABLE_MESSAGES,
 ) -> tuple[str, tuple[str, ...]]:
     command = [str(helper), *helper_args]
     environment = os.environ.copy()
@@ -73,7 +81,8 @@ def _run_account_helper(
         raise CodetteError(f"Could not run {label} account helper {helper}: {exc}") from exc
 
     if process.returncode != 0:
-        if helper_args == ["best"] and no_usable_message in process.stderr + process.stdout:
+        output = process.stderr + process.stdout
+        if helper_args[0] == "best" and any(message in output for message in no_usable_messages):
             raise NoAvailableAccountError(f"{label} account helper failed: {_error_detail(process)}")
         raise CodetteError(f"{label} account helper failed: {_error_detail(process)}")
 
@@ -123,6 +132,7 @@ def resolve_codex_account(
     codex_binary: str,
     account_command: Path | None = None,
     home_cache: AccountHomeCache | None = None,
+    no_credits: bool = False,
 ) -> AccountResolution | None:
     if account_name is not None and best_account:
         raise CodetteError("--account-name and --best-account cannot be used together")
@@ -139,7 +149,7 @@ def resolve_codex_account(
     if best_account:
         selected_name, diagnostics = _run_account_helper(
             helper,
-            ["best"],
+            ["best", "--no-credits"] if no_credits else ["best"],
             binary=codex_binary,
             result_description="account name",
         )
@@ -157,14 +167,48 @@ def resolve_codex_account(
     )
 
 
-def best_claude_account(claude_binary: str, account_command: Path | None = None) -> tuple[str, tuple[str, ...]]:
-    """Name of the managed Claude Code account with the most usable capacity, plus helper diagnostics."""
+def best_claude_account(
+    claude_binary: str, account_command: Path | None = None, model: str | None = None
+) -> tuple[str, tuple[str, ...]]:
+    """Name of the managed Claude Code account with the most usable capacity, plus helper diagnostics.
+
+    With a model, accounts whose weekly window for that model is exhausted are skipped.
+    """
     return _run_account_helper(
         account_command or claude_account_command(),
-        ["best"],
+        ["best", "--model", model] if model else ["best"],
         binary=claude_binary,
         result_description="account name",
         label="Claude",
         binary_env="CLAUDE_BIN",
-        no_usable_message="No managed Claude Code account is currently usable.",
+        no_usable_messages=_CLAUDE_NO_USABLE_MESSAGES,
     )
+
+
+def account_statuses(provider: str, binary: str, model: str | None = None) -> list[dict[str, Any]]:
+    """Per-account records from `account status --json` for "codex" or "claude"."""
+    if provider == "claude":
+        helper, binary_env, label = claude_account_command(), "CLAUDE_BIN", "Claude"
+        helper_args = ["status", "--json", *(["--model", model] if model else [])]
+    else:
+        helper, binary_env, label = _account_command(), "CODEX_BIN", "Codex"
+        helper_args = ["status", "--json"]
+    environment = os.environ.copy()
+    environment[binary_env] = binary
+    try:
+        process = subprocess.run(
+            [str(helper), *helper_args], check=False, capture_output=True, text=True, env=environment
+        )
+    except OSError as exc:
+        raise CodetteError(f"Could not run {label} account helper {helper}: {exc}") from exc
+    if process.returncode != 0:
+        raise CodetteError(f"{label} account helper status failed: {_error_detail(process)}")
+    # The launcher can print one-time bootstrap output before the JSON document.
+    start = process.stdout.find("\n{") + 1 if not process.stdout.startswith("{") else 0
+    try:
+        accounts = json.loads(process.stdout[start:])["accounts"]
+    except (ValueError, KeyError, TypeError):
+        accounts = None
+    if not isinstance(accounts, list) or not all(isinstance(account, dict) for account in accounts):
+        raise CodetteError(f"{label} account helper status --json returned an unexpected document")
+    return accounts

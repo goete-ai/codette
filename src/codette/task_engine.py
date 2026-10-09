@@ -7,7 +7,7 @@ from time import perf_counter
 
 from .checkpoint import CheckpointStore, PersistedRunState
 from .claude_runner import agent_command_mode
-from .codex_runner import CodexRunner, SessionState
+from .codex_runner import CodexRunner, ProviderExhaustedError, SessionState
 from .event_log import EventLogger
 from .guardrails import enforce_commit_scope
 from .common import CodetteError, StopAfterTurn, StopController
@@ -297,6 +297,40 @@ def _classify_response(cfg: AppConfig, prompt_type: str, response: str) -> str:
     return "text"
 
 
+def _active_config(cfg: AppConfig) -> AppConfig:
+    """With --best-provider, the config for the provider currently in use."""
+    return cfg.provider_selector.active_config(cfg) if cfg.provider_selector is not None else cfg
+
+
+def _run_agent(
+    cfg: AppConfig,
+    work_dir: Path,
+    prompt: str,
+    state: SessionState,
+    stop_controller: StopController,
+    runner: CodexRunner,
+    verbose: bool,
+) -> str:
+    selector = cfg.provider_selector
+    if selector is None:
+        return runner.run(cfg.agent, work_dir, prompt, state, stop_controller, verbose)
+    while True:
+        try:
+            response = runner.run(
+                selector.active_config(cfg).agent,
+                work_dir,
+                selector.prompt(prompt),
+                state,
+                stop_controller,
+                verbose,
+            )
+        except ProviderExhaustedError as exc:
+            selector.handle_exhausted(exc, cfg, state, stop_controller)
+            continue
+        selector.succeeded()
+        return response
+
+
 def _run_turn_logged(
     cfg: AppConfig,
     work_dir: Path,
@@ -313,11 +347,14 @@ def _run_turn_logged(
     event_logger: EventLogger | None,
 ) -> str:
     turn_index = loop_state.total_turns + 1
-    command_mode = agent_command_mode(cfg, state)
+    if cfg.provider_selector is not None:
+        cfg.provider_selector.prepare(cfg, state, stop_controller)
+    command_mode = agent_command_mode(_active_config(cfg), state)
     start = perf_counter()
     try:
-        response = runner.run(cfg.agent, work_dir, prompt, state, stop_controller, verbose)
+        response = _run_agent(cfg, work_dir, prompt, state, stop_controller, runner, verbose)
     except StopAfterTurn as exc:
+        cfg = _active_config(cfg)
         elapsed_ms = int((perf_counter() - start) * 1000)
         if event_logger is not None:
             event_logger.write(
@@ -335,6 +372,7 @@ def _run_turn_logged(
             )
         raise
     except CodetteError as exc:
+        cfg = _active_config(cfg)
         elapsed_ms = int((perf_counter() - start) * 1000)
         if event_logger is not None:
             event_logger.write(
@@ -352,6 +390,7 @@ def _run_turn_logged(
             )
         raise
 
+    cfg = _active_config(cfg)
     elapsed_ms = int((perf_counter() - start) * 1000)
     if stop_controller.requested:
         if event_logger is not None:

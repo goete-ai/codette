@@ -1,0 +1,456 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+from test_claude_runner import FAKE_ACCOUNT_HELPER, FakeClaude, run_turn
+from test_queuetie import reply as queuetie_reply
+from test_support import make_config
+
+from codette.account_selection import NoAvailableAccountError, account_statuses, best_claude_account
+from codette.claude_runner import ProviderRunner, SubprocessClaudeRunner, make_runner
+from codette.cli import apply_cli_overrides, parse_args
+from codette.codex_runner import (
+    ProviderExhaustedError,
+    SessionState,
+    SubprocessCodexRunner,
+    _UsageLimitError,
+)
+from codette.common import CodetteError, StopController
+from codette.config import ClaudeConfig
+from codette.provider_selection import HANDOFF_NOTE, ProviderSelector, plan_multiplier
+from codette.queuetie import task_config
+from codette.task_engine import LoopState, run_loop
+
+
+def account(plan, weekly, usable=True, selection="subscription"):
+    return {"plan": plan, "weekly_remaining_percent": weekly, "usable": usable, "selection": selection}
+
+
+class Accounts:
+    """Scripted `account status --json` results: each provider maps to a list of account lists, used in turn."""
+
+    def __init__(self, **scripts):
+        self.scripts = {provider: list(script) for provider, script in scripts.items()}
+        self.calls = []
+
+    def __call__(self, provider, binary, model):
+        self.calls.append((provider, binary, model))
+        script = self.scripts[provider]
+        return script.pop(0) if len(script) > 1 else script[0]
+
+
+def selector(today=date(2026, 10, 9), **scripts):
+    accounts = Accounts(**scripts)
+    return ProviderSelector(statuses=accounts, today=lambda: today), accounts
+
+
+def best_provider_config(**config):
+    cfg = make_config(**config)
+    cfg.best_provider = True
+    for agent in (cfg.codex, cfg.claude):
+        agent.best_account = agent.best_provider = True
+    return cfg
+
+
+def quiet():
+    return redirect_stderr(io.StringIO())
+
+
+class PlanTests(unittest.TestCase):
+    def test_plan_multipliers(self) -> None:
+        before, deadline, after = date(2026, 10, 28), date(2026, 10, 29), date(2026, 10, 30)
+        for provider, plan, today, expected in (
+            ("claude", "pro", before, 1),
+            ("claude", "max_5x", before, 5),
+            ("claude", "max_20x", after, 20),
+            ("codex", "plus", before, 1),
+            ("codex", "prolite", after, 5),
+            ("codex", "pro", before, 20),
+            ("codex", "pro", deadline, 20),
+            ("codex", "pro", after, 10),
+            ("codex", "promax", after, 25),
+            ("codex", "free", before, None),
+            ("claude", "team", before, None),
+        ):
+            with self.subTest(provider=provider, plan=plan, today=today):
+                self.assertEqual(plan_multiplier(provider, plan, today), expected)
+
+    def test_juice_weights_weekly_capacity_by_plan(self) -> None:
+        chooser, accounts = selector(
+            codex=[[
+                account("pro", 50),  # 0.5 * 20
+                account("prolite", 100, selection="credits"),  # credits are not plan capacity
+                account("plus", 80, usable=False),
+                account("plus", None),  # usable with unknown headroom
+            ]],
+            claude=[[account("max_20x", 25), account("mystery", 100)]],
+        )
+        cfg = make_config(claude={"binary": "/bin/claude", "model": "claude-fable-5-1"})
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            self.assertAlmostEqual(chooser.juice(cfg, "codex"), 11.0)
+            self.assertAlmostEqual(chooser.juice(cfg, "claude"), 6.0)
+            chooser.juice(cfg, "claude")
+        self.assertEqual(stderr.getvalue().count("Unknown Claude plan 'mystery'"), 1)
+        self.assertEqual(accounts.calls[:2], [("codex", "codex", None), ("claude", "/bin/claude", "claude-fable-5-1")])
+
+    def test_codex_pro_counts_half_after_october_29(self) -> None:
+        chooser, _ = selector(today=date(2026, 10, 30), codex=[[account("pro", 50)]])
+        self.assertAlmostEqual(chooser.juice(make_config(), "codex"), 5.0)
+
+
+class SelectorTests(unittest.TestCase):
+    def test_prepare_picks_most_juice_and_prefers_session_backend_on_ties(self) -> None:
+        for codex_weekly, claude_weekly, backend, expected in (
+            (50, 40, "claude", "codex"),
+            (40, 50, "codex", "claude"),
+            (50, 50, "claude", "claude"),
+            (50, 50, "codex", "codex"),
+        ):
+            with self.subTest(codex=codex_weekly, claude=claude_weekly, backend=backend):
+                chooser, _ = selector(
+                    codex=[[account("pro", codex_weekly)]], claude=[[account("max_20x", claude_weekly)]]
+                )
+                state = SessionState(backend=backend)
+                with quiet():
+                    chooser.prepare(make_config(), state, StopController())
+                self.assertEqual((chooser.backend, state.backend), (expected, expected))
+
+    def test_session_limit_switches_to_codex_and_back_when_codex_account_runs_out(self) -> None:
+        chooser, _ = selector(
+            claude=[[account("max_20x", 90)], [account("max_20x", 80)]],
+            codex=[[account("pro", 10)]],
+        )
+        cfg = make_config()
+        state = SessionState(backend="claude", session_id="claude-session")
+        with quiet():
+            chooser.prepare(cfg, state, StopController())
+            self.assertEqual(chooser.backend, "claude")
+            chooser.handle_exhausted(
+                ProviderExhaustedError("claude", "No Claude account is usable.", depleted=False, session_limited=True),
+                cfg,
+                state,
+                StopController(),
+            )
+            self.assertEqual((chooser.backend, state.backend, state.session_id), ("codex", "codex", None))
+            self.assertTrue(chooser.return_to_claude)
+            self.assertTrue(state.consumed_initial_resume)
+            self.assertEqual(chooser.prompt("keep going"), HANDOFF_NOTE + "keep going")
+            state.session_id = "codex-session"
+            chooser.succeeded()
+            self.assertEqual(chooser.prompt("keep going"), "keep going")
+
+            # Codex still has capacity, but the account we switched to ran out: go back to Claude.
+            chooser.handle_exhausted(
+                ProviderExhaustedError("codex", "Codex account a hit its usage limit.", depleted=True),
+                cfg,
+                state,
+                StopController(),
+            )
+        self.assertEqual((chooser.backend, state.backend, state.session_id), ("claude", "claude", "claude-session"))
+        self.assertFalse(chooser.return_to_claude)
+        self.assertEqual(chooser.prompt("p"), HANDOFF_NOTE + "p")
+
+    def test_codex_depletion_stays_on_codex_while_claude_is_still_limited(self) -> None:
+        chooser, _ = selector(
+            claude=[[account("max_20x", 90, usable=False)]], codex=[[account("pro", 50)]]
+        )
+        chooser.backend, chooser.return_to_claude = "codex", True
+        state = SessionState(backend="codex", session_id="codex-session")
+        with quiet():
+            chooser.handle_exhausted(
+                ProviderExhaustedError("codex", "Codex account a hit its usage limit.", depleted=True),
+                make_config(),
+                state,
+                StopController(),
+            )
+        self.assertEqual((chooser.backend, state.session_id), ("codex", "codex-session"))
+        self.assertTrue(chooser.return_to_claude)
+
+    def test_weekly_limit_switch_does_not_return_early(self) -> None:
+        chooser, _ = selector(
+            claude=[[account("max_20x", 0, usable=False)], [account("max_20x", 90)]],
+            codex=[[account("pro", 50)]],
+        )
+        chooser.backend = "claude"
+        state = SessionState(backend="claude")
+        cfg = make_config()
+        with quiet():
+            chooser.handle_exhausted(
+                ProviderExhaustedError("claude", "weekly", depleted=True, session_limited=False),
+                cfg,
+                state,
+                StopController(),
+            )
+            self.assertEqual(chooser.backend, "codex")
+            self.assertFalse(chooser.return_to_claude)
+            chooser.handle_exhausted(
+                ProviderExhaustedError("codex", "Codex account a hit its usage limit.", depleted=True),
+                cfg,
+                state,
+                StopController(),
+            )
+        self.assertEqual(chooser.backend, "codex")
+
+    def test_depleted_account_stays_on_provider_with_other_capacity(self) -> None:
+        chooser, _ = selector(claude=[[account("max_20x", 60)]], codex=[[account("pro", 90)]])
+        chooser.backend = "claude"
+        state = SessionState(backend="claude", session_id="s")
+        with quiet():
+            chooser.handle_exhausted(
+                ProviderExhaustedError("claude", "a hit its limit", depleted=True, session_limited=True),
+                make_config(),
+                state,
+                StopController(),
+            )
+        self.assertEqual((chooser.backend, state.session_id), ("claude", "s"))
+        self.assertFalse(chooser.return_to_claude)
+
+    def test_waits_while_neither_provider_has_capacity(self) -> None:
+        empty = [account("pro", 0, usable=False)]
+        chooser, _ = selector(
+            claude=[empty, empty, [account("max_20x", 70)]],
+            codex=[empty, empty, empty],
+        )
+        chooser.backend = "claude"
+        state = SessionState(backend="claude")
+        with (
+            patch("codette.provider_selection._wait_for_capacity_retry") as wait,
+            patch("codette.provider_selection.random.uniform", side_effect=lambda low, _high: low),
+            patch("codette.provider_selection.time.time", side_effect=[1_000.0, 2_000.0]),
+            quiet(),
+        ):
+            chooser.handle_exhausted(
+                ProviderExhaustedError("claude", "none", depleted=False, resets_at=1_010.0),
+                make_config(),
+                state,
+                StopController(),
+            )
+        # The first wait ends at the known reset (plus margin); later ones back off.
+        self.assertEqual([c.args[0] for c in wait.call_args_list], [10 + 30, 60 * 2])
+        self.assertEqual(chooser.backend, "claude")
+
+
+class RunnerTests(unittest.TestCase):
+    def test_codex_reports_depleted_then_unavailable_accounts(self) -> None:
+        cfg = best_provider_config()
+        runner = SubprocessCodexRunner()
+        state = SessionState(selected_account_home=Path("/accounts/a"))
+        with patch.object(
+            runner,
+            "_run_once",
+            side_effect=[
+                _UsageLimitError("out of tokens"),
+                _UsageLimitError("out of tokens"),
+                NoAvailableAccountError("none"),
+                "done",
+            ],
+        ):
+            with self.assertRaises(ProviderExhaustedError) as first:
+                runner.run(cfg.codex, Path.cwd(), "p", state, StopController(), False)
+            with self.assertRaises(ProviderExhaustedError) as stale:
+                runner.run(cfg.codex, Path.cwd(), "p", state, StopController(), False)
+            with self.assertRaises(ProviderExhaustedError) as none:
+                runner.run(cfg.codex, Path.cwd(), "p", state, StopController(), False)
+            self.assertEqual(runner.run(cfg.codex, Path.cwd(), "p", state, StopController(), False), "done")
+        self.assertEqual(
+            [(e.exception.provider, e.exception.depleted) for e in (first, stale, none)],
+            [("codex", True), ("codex", False), ("codex", False)],
+        )
+        self.assertIn("twice", str(stale.exception))
+
+    def test_codex_best_provider_never_selects_credit_accounts(self) -> None:
+        cfg = best_provider_config()
+        with patch("codette.codex_runner.resolve_codex_account", side_effect=CodetteError("stop")) as resolve:
+            with self.assertRaises(CodetteError):
+                SubprocessCodexRunner().run(cfg.codex, Path.cwd(), "p", SessionState(), StopController(), False)
+        self.assertTrue(resolve.call_args.kwargs["no_credits"])
+
+    def test_claude_reports_session_limited_accounts(self) -> None:
+        limit = {
+            "error": "rate_limit",
+            "status": 429,
+            "text": "You've hit your limit",
+            "resets_at": 1_003_600,
+            "limit_type": "five_hour",
+        }
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            helper = root / "account"
+            helper.write_text(FAKE_ACCOUNT_HELPER.format(python=sys.executable))
+            helper.chmod(helper.stat().st_mode | stat.S_IEXEC)
+            (root / "best.json").write_text(json.dumps(["a"]))
+            with (
+                FakeClaude(root, [limit, {"text": "ok"}]) as fake,
+                patch.dict(os.environ, {"CODETTE_CLAUDE_ACCOUNT_COMMAND": str(helper)}),
+                redirect_stdout(io.StringIO()),
+                quiet(),
+            ):
+                claude = best_provider_config(claude={"binary": str(fake.binary), "sticky_session": True}).claude
+                runner, state = SubprocessClaudeRunner(), SessionState()
+                with self.assertRaises(ProviderExhaustedError) as depleted:
+                    runner.run(claude, root, "p", state, StopController(), False)
+                # best picks the same account again: Claude has nothing usable.
+                with self.assertRaises(ProviderExhaustedError) as unavailable:
+                    runner.run(claude, root, "p", state, StopController(), False)
+                # Coming back later retries it.
+                self.assertEqual(runner.run(claude, root, "p", state, StopController(), False), "ok")
+        self.assertEqual(
+            (depleted.exception.depleted, depleted.exception.session_limited, depleted.exception.resets_at),
+            (True, True, 1_003_600),
+        )
+        self.assertEqual(
+            (unavailable.exception.depleted, unavailable.exception.session_limited, unavailable.exception.resets_at),
+            (False, True, 1_003_600),
+        )
+
+    def test_claude_session_limit_detection(self) -> None:
+        for limit, expected in (
+            ({"limit_type": "seven_day", "resets_at": 1, "text": "You've hit your weekly limit"}, False),
+            ({"limit_type": "five_hour", "resets_at": 1, "text": "limit"}, True),
+            ({"text": "You\u2019ve hit your session limit \u00b7 resets 8pm"}, True),
+        ):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                with FakeClaude(root, [{"error": "rate_limit", "status": 429, **limit}]) as fake, quiet():
+                    claude = ClaudeConfig(binary=str(fake.binary), usage_limit_retry=False)
+                    with self.assertRaises(CodetteError) as caught:
+                        run_turn(claude, root, "p", SessionState())
+                self.assertEqual(caught.exception.session_limited, expected)
+
+    def test_make_runner_dispatches_by_config(self) -> None:
+        cfg = best_provider_config()
+        runner = make_runner(cfg)
+        self.assertIsInstance(runner, ProviderRunner)
+        with (
+            patch.object(SubprocessCodexRunner, "run", return_value="codex") as codex,
+            patch.object(SubprocessClaudeRunner, "run", return_value="claude") as claude,
+        ):
+            self.assertEqual(runner.run(cfg.codex, Path.cwd(), "p", SessionState(), StopController(), False), "codex")
+            self.assertEqual(runner.run(cfg.claude, Path.cwd(), "p", SessionState(), StopController(), False), "claude")
+        codex.assert_called_once()
+        claude.assert_called_once()
+
+
+class HelperTests(unittest.TestCase):
+    def test_account_statuses_runs_status_json_with_model(self) -> None:
+        document = json.dumps({"accounts": [account("max_20x", 40)]})
+        with (
+            patch.dict(os.environ, {"CODETTE_CLAUDE_ACCOUNT_COMMAND": "/tools/claude-account"}),
+            patch(
+                "codette.account_selection.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, "bootstrap {noise}\n" + document, ""),
+            ) as run,
+        ):
+            self.assertEqual(account_statuses("claude", "/opt/claude", "fable"), [account("max_20x", 40)])
+        self.assertEqual(run.call_args.args[0], ["/tools/claude-account", "status", "--json", "--model", "fable"])
+        self.assertEqual(run.call_args.kwargs["env"]["CLAUDE_BIN"], "/opt/claude")
+
+    def test_account_statuses_rejects_failures_and_bad_documents(self) -> None:
+        for completed in (
+            subprocess.CompletedProcess([], 2, "", "unknown command"),
+            subprocess.CompletedProcess([], 0, "not json", ""),
+            subprocess.CompletedProcess([], 0, '{"accounts": [1]}', ""),
+        ):
+            with self.subTest(completed=completed), patch(
+                "codette.account_selection.subprocess.run", return_value=completed
+            ):
+                with self.assertRaises(CodetteError):
+                    account_statuses("codex", "codex")
+
+    def test_codex_no_credit_message_is_retryable(self) -> None:
+        from codette.account_selection import resolve_codex_account
+
+        message = "account: error: No managed non-Free Codex account has usable subscription capacity."
+        with patch(
+            "codette.account_selection.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 2, "", message),
+        ) as run:
+            with self.assertRaises(NoAvailableAccountError):
+                resolve_codex_account(account_name=None, best_account=True, codex_binary="codex", no_credits=True)
+        self.assertEqual(run.call_args.args[0][1:], ["best", "--no-credits"])
+
+    def test_best_claude_account_passes_model(self) -> None:
+        with patch(
+            "codette.account_selection.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0, "work\n", ""),
+        ) as run:
+            best_claude_account("claude", account_command=Path("/tools/a"), model="claude-fable-5-1")
+        self.assertEqual(run.call_args.args[0], ["/tools/a", "best", "--model", "claude-fable-5-1"])
+
+
+class ConfigTests(unittest.TestCase):
+    def test_cli_flag_enables_best_accounts_on_both_backends(self) -> None:
+        cfg = make_config(backend="claude")
+        apply_cli_overrides(cfg, parse_args(["--best-provider", "--fast"]))
+        self.assertTrue(cfg.best_provider)
+        for agent in (cfg.codex, cfg.claude):
+            self.assertEqual((agent.best_account, agent.best_provider, agent.account_name), (True, True, None))
+        self.assertIn('service_tier="fast"', cfg.codex.extra_args)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parse_args(["--best-provider", "--best-account"])
+
+    def test_queuetie_override_configures_both_backends(self) -> None:
+        cfg = best_provider_config()
+        cfg.queuetie.enabled = True
+        override = {"provider": "codex", "spec": '{"model":"gpt-6-astra","model_reasoning_effort":"max"}'}
+        with patch("codette.queuetie.subprocess.run", return_value=queuetie_reply(override)):
+            selected = task_config(cfg, Path.cwd(), "T1")
+        self.assertEqual((selected.codex.model, selected.codex.model_reasoning_effort), ("gpt-6-astra", "max"))
+        self.assertEqual((selected.claude.model, selected.claude.effort), ("claude-fable-5-1", "max"))
+
+
+class LoopTests(unittest.TestCase):
+    def test_turn_switches_provider_and_hands_off(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg = best_provider_config()
+            cfg.provider_selector, _ = selector(
+                claude=[[account("max_20x", 90)], [account("max_20x", 90, usable=False)]],
+                codex=[[account("pro", 10)], [account("pro", 10)]],
+            )
+            seen = []
+            responses = iter(["T1", "started", "y", "moved", "committed", "no_task"])
+
+            class Runner:
+                def run(self, agent, work_dir, prompt, state, stop_controller, verbose):
+                    backend = "claude" if isinstance(agent, ClaudeConfig) else "codex"
+                    seen.append((backend, prompt.startswith(HANDOFF_NOTE)))
+                    if len(seen) == 2:
+                        state.session_id = "claude-session"
+                        raise ProviderExhaustedError(
+                            "claude", "No Claude account is usable.", depleted=False, session_limited=True
+                        )
+                    return next(responses)
+
+            state = SessionState(backend="claude")
+            with redirect_stdout(io.StringIO()), quiet():
+                rc = run_loop(
+                    cfg,
+                    Path(td),
+                    state,
+                    StopController(),
+                    Runner(),
+                    max_tasks=1,
+                    verbose=False,
+                    loop_state=LoopState(),
+                    commit_scope_guardrail=False,
+                )
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen[:4], [("claude", False), ("claude", False), ("codex", True), ("codex", False)])
+        self.assertEqual(state.backend, "codex")
+        self.assertTrue(cfg.provider_selector.return_to_claude)
+
+
+if __name__ == "__main__":
+    unittest.main()
