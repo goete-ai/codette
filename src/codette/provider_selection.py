@@ -35,9 +35,9 @@ _WAIT_MAX_SECONDS = 60.0 * 60.0
 _RESET_MARGIN_SECONDS = (30.0, 90.0)
 
 HANDOFF_NOTE = (
-    "Note: Codette switched to you from another coding agent that ran out of usage. Work on this task may "
-    "have continued in a session you cannot see, so check the working tree (for example git status and "
-    "git diff) and the task before you continue.\n\n"
+    "Note: another coding agent has been working on this task since you last saw it, in a session you "
+    "cannot see. Check the working tree (for example git status and git diff) and the task before you "
+    "continue.\n\n"
 )
 
 _LABELS = {"codex": "Codex", "claude": "Claude"}

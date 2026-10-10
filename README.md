@@ -155,6 +155,27 @@ rotated. With `claude.usage_limit_retry = false`, Codette still rotates accounts
 waiting. Each account's own `settings.json` supplies the default model and effort, so set `claude.model`
 and `claude.effort` to keep them the same across accounts.
 
+Safeguard refusals:
+
+```toml
+[claude]
+refusal_fallback = ["claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-4-8"]
+refusal_fallback_codex = true
+```
+
+When a model's safeguards refuse a turn, Claude Code by default retries it on a fallback model chosen
+per refusal category (Opus 4.8 for cyber) and keeps the session on that model for later turns that do
+not pass `--model`. Setting `claude.refusal_fallback` replaces that: Codette launches Claude with
+`CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1` and handles a refused turn itself. It first runs the turn on
+Codex with the task's model (a queuetie Astra request runs `gpt-6-astra`) when
+`claude.refusal_fallback_codex` is true and the Codex account helper finds an account with
+subscription capacity, rotating through such accounts and never spending credits. Otherwise it retries
+the turn in the same Claude session on each listed model after the refused one, in order, once each; a
+model that is not listed starts at the top. A refusal from every model fails the turn. The next turn
+returns to the task's model, and after a Codex turn the next Claude prompt says that another agent
+worked in the meantime. If Claude Code switches models anyway, Codette stops the turn and treats it as
+refused. Codex turns use the Codex account helper and Codex's own sticky session for this run.
+
 Queuetie task model overrides (opt-in):
 
 ```toml

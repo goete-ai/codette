@@ -54,6 +54,11 @@ class ClaudeConfig:
     best_account: bool = False
     # Set by --best-provider: report exhausted accounts to the provider selector instead of waiting.
     best_provider: bool = False
+    # When set, Claude Code's own refusal fallback is disabled and Codette handles a refused turn: first on
+    # Codex with the task's model if refusal_fallback_codex and a Codex account has subscription capacity,
+    # then on each of these models after the refused one, in order. The next turn returns to the task's model.
+    refusal_fallback: list[str] = field(default_factory=list)
+    refusal_fallback_codex: bool = True
 
 
 BACKENDS = ("codex", "claude")
@@ -219,7 +224,16 @@ def _load_claude_config(claude_raw: Any) -> ClaudeConfig:
         output_mode=str(claude_raw.get("output_mode", "json")).strip().lower(),
         capacity_retry_seconds=int(claude_raw.get("capacity_retry_seconds", 900)),
         usage_limit_retry=bool(claude_raw.get("usage_limit_retry", True)),
+        refusal_fallback=claude_raw.get("refusal_fallback", []),
+        refusal_fallback_codex=claude_raw.get("refusal_fallback_codex", True),
     )
+    if not isinstance(claude.refusal_fallback, list) or not all(
+        isinstance(model, str) and model.strip() for model in claude.refusal_fallback
+    ):
+        raise CodetteError("claude.refusal_fallback must be a list of model names")
+    claude.refusal_fallback = [model.strip() for model in claude.refusal_fallback]
+    if not isinstance(claude.refusal_fallback_codex, bool):
+        raise CodetteError("claude.refusal_fallback_codex must be a boolean")
     if claude.output_mode not in {"json", "text"}:
         raise CodetteError("claude.output_mode must be 'json' or 'text'")
     if claude.capacity_retry_seconds < 0:

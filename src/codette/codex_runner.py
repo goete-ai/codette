@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -57,6 +57,13 @@ class SessionState:
     suppress_console_stream: bool = False
     # Backend that owns session_id; session ids are not portable across backends.
     backend: str = "codex"
+    # Sessions of other backends that ran single turns, such as Codex after a Claude refusal.
+    other_sessions: dict[str, str | None] = field(default_factory=dict)
+    # Another agent worked since the current backend's session last ran; tell it on its next turn.
+    handoff_pending: bool = False
+    # Claude model to request when the config names none, so a turn retried on a fallback model does not
+    # leave the session on it.
+    claude_model_pin: str | None = None
 
 
 class CodexRunner(Protocol):

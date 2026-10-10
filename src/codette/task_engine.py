@@ -13,6 +13,7 @@ from .guardrails import enforce_commit_scope
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import AppConfig
 from .parsing import answer_text, answer_token, format_prompt
+from .refusal_fallback import run_turn
 from .queuetie import task_config
 from .tracker import next_todo_task_id, parse_tracker_snapshot, reconcile_task_move
 from .ui import err, out
@@ -313,11 +314,13 @@ def _run_agent(
 ) -> str:
     selector = cfg.provider_selector
     if selector is None:
-        return runner.run(cfg.agent, work_dir, prompt, state, stop_controller, verbose)
+        return run_turn(cfg, cfg.agent, runner, work_dir, prompt, state, stop_controller, verbose)
     while True:
         try:
-            response = runner.run(
+            response = run_turn(
+                cfg,
                 selector.active_config(cfg).agent,
+                runner,
                 work_dir,
                 selector.prompt(prompt),
                 state,

@@ -36,6 +36,8 @@ from codette.queuetie import task_config
 # Emits stream-json events modelled on `claude -p --output-format stream-json --verbose`.
 # Each scripted reply is {"text": ...} or {"error": code, "status": http_status, "text": ...};
 # "resets_at" adds a rejected rate_limit_event with that epoch reset time, and "limit_type" its rateLimitType.
+# "refusal" emits that system event (e.g. model_refusal_no_fallback) after the reply; "hang" then sleeps,
+# as Claude Code would while a fallback model keeps working.
 FAKE_CLAUDE = textwrap.dedent(
     """\
     #!{python}
@@ -49,7 +51,8 @@ FAKE_CLAUDE = textwrap.dedent(
     argv = sys.argv[1:]
     with open(os.path.join(root, "calls.jsonl"), "a") as fh:
         fh.write(json.dumps({{"argv": argv, "prompt": prompt, "cwd": os.getcwd(),
-                             "account": os.environ.get("FAKE_ACCOUNT")}}) + "\\n")
+                             "account": os.environ.get("FAKE_ACCOUNT"),
+                             "no_refusal_fallback": os.environ.get("CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK")}}) + "\\n")
     reply = replies[min(index, len(replies) - 1)]
     session = argv[argv.index("--resume") + 1] if "--resume" in argv else "sess-" + str(index)
     emit = lambda event: print(json.dumps(event), flush=True)
@@ -65,6 +68,11 @@ FAKE_CLAUDE = textwrap.dedent(
     if "error" in reply:
         assistant["error"] = reply["error"]
     emit(assistant)
+    if "refusal" in reply:
+        emit(dict(reply["refusal"], type="system", session_id=session))
+        if reply.get("hang"):
+            import time
+            time.sleep(60)
     is_error = "error" in reply
     emit({{"type": "result", "subtype": "success", "is_error": is_error, "session_id": session,
           "result": reply.get("text", ""), "api_error_status": reply.get("status")}})

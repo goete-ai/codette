@@ -64,6 +64,24 @@ class _ClaudeUsageLimitError(CodetteError):
         self.session_limited = session_limited
 
 
+class ModelRefusalError(CodetteError):
+    """With claude.refusal_fallback set, a Claude model refused the turn and Claude Code did not fall back."""
+
+    def __init__(self, model: str | None, category: str | None, request_id: str | None) -> None:
+        super().__init__(
+            f"{model or 'Claude'} refused this turn ({category or 'unspecified'} safeguards; "
+            f"request {request_id or 'unknown'})"
+        )
+        self.model = model
+        self.category = category
+        self.request_id = request_id
+
+
+# Claude Code's refusal events in stream-json. With claude.refusal_fallback set, a fallback means Claude Code
+# switched models despite CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK, so the turn is stopped rather than continued.
+_REFUSAL_EVENTS = {"model_refusal_no_fallback", "model_refusal_fallback"}
+
+
 def parse_usage_reset_time(message: str, now: datetime | None = None) -> float | None:
     """Epoch seconds of a reset like "resets 8:40pm (America/Los_Angeles)" or "resets Oct 3, 8pm"."""
     match = _RESET_TIME_PATTERN.search(message)
@@ -130,8 +148,9 @@ def build_claude_command(claude: ClaudeConfig, state: SessionState) -> list[str]
         cmd.append("--continue")
     elif selector:
         cmd.extend(["--resume", selector])
-    if claude.model:
-        cmd.extend(["--model", claude.model])
+    model = claude.model or state.claude_model_pin
+    if model:
+        cmd.extend(["--model", model])
     if claude.effort:
         cmd.extend(["--effort", claude.effort])
     if claude.permission_mode:
@@ -391,6 +410,9 @@ class SubprocessClaudeRunner:
             # The account helper sets CLAUDE_CONFIG_DIR for the account and execs $CLAUDE_BIN.
             cmd = [str(claude_account_command()), "run", account, "--", *cmd[1:]]
             environment = {**os.environ, "CLAUDE_BIN": claude.binary}
+        if claude.refusal_fallback:
+            # Codette handles refusals itself (see ClaudeConfig.refusal_fallback).
+            environment = {**(environment or os.environ), "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1"}
         if verbose:
             err(f"$ {' '.join(shlex.quote(c) for c in cmd)} < prompt", level="muted")
             err(f"Prompt:\n{prompt}\n", level="muted")
@@ -403,6 +425,7 @@ class SubprocessClaudeRunner:
         error_code: str | None = None
         rejected_resets_at: float | None = None
         rejected_type: str | None = None
+        refusal: dict | None = None
 
         with subprocess.Popen(
             cmd,
@@ -438,6 +461,15 @@ class SubprocessClaudeRunner:
                     emit_streamed_agent_message(text, state, stream_messages)
                 if event.get("type") == "result":
                     result = event
+                if claude.refusal_fallback and event.get("type") == "system" and event.get("subtype") in _REFUSAL_EVENTS:
+                    refusal = event
+                    if event.get("subtype") == "model_refusal_fallback":
+                        proc.terminate()
+                        try:
+                            proc.wait(timeout=60)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                        break
             return_code = proc.wait()
 
         if claude.sticky_session and session_id:
@@ -445,6 +477,15 @@ class SubprocessClaudeRunner:
         if claude.sticky_session:
             state.consumed_initial_resume = True
 
+        if refusal is not None:
+            model = refusal.get("original_model")
+            category = refusal.get("api_refusal_category")
+            request_id = refusal.get("request_id")
+            raise ModelRefusalError(
+                model if isinstance(model, str) else claude.model or state.claude_model_pin,
+                category if isinstance(category, str) else None,
+                request_id if isinstance(request_id, str) else None,
+            )
         if return_code != 0 or result is None or result.get("is_error"):
             detail = str(result.get("result", "")).strip() if result is not None else ""
             detail = detail or (last_agent_message or "") or output_tail.strip() or "unknown error"
@@ -506,7 +547,7 @@ def make_runner(cfg: AppConfig) -> CodexRunner:
     """Runner for the configured backend; its run() takes ``cfg.agent``."""
     if cfg.codex.mock_responses_file is not None:
         return MockCodexRunner(cfg.codex)
-    if cfg.best_provider:
+    if cfg.best_provider or (cfg.claude.refusal_fallback and cfg.claude.refusal_fallback_codex):
         return ProviderRunner()
     if cfg.backend == "claude":
         return SubprocessClaudeRunner()

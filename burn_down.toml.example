@@ -68,6 +68,13 @@ capacity_retry_seconds = 900
 # On a usage limit (e.g. "You've hit your session limit · resets 8:40pm"), wait until
 # the reported reset and retry the same turn. Set false to stop the run instead.
 usage_limit_retry = true
+# When a model's safeguards refuse a turn, Claude Code normally finishes it, and later
+# turns without --model, on its fallback model (Opus 4.8 for cyber refusals). Listing
+# models here disables that: Codette runs the turn on Codex with the task's model if a
+# Codex account has subscription capacity (refusal_fallback_codex), otherwise on each
+# listed model after the refused one, once each. The next turn returns to the task's model.
+# refusal_fallback = ["claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-4-8"]
+# refusal_fallback_codex = true
 # Extra args passed to every `claude -p` call, e.g. ["--add-dir", "../shared"].
 extra_args = []
 # Session controls mirror [codex]: sticky_session resumes one conversation via
