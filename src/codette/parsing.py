@@ -72,3 +72,24 @@ def normalize_single_token(message: str) -> str:
     cleaned = message.strip().strip("`")
     token = cleaned.split()[0] if cleaned else ""
     return token.strip().strip(".,;:!?()[]{}<>\"'").lower()
+
+
+def answer_text(message: str) -> str:
+    """The part of a reply that answers the prompt.
+
+    Agents sometimes explain before answering, so in a reply of several lines whose last line is a single
+    token, that line is the answer; otherwise the whole reply is.
+    """
+    lines = [line.strip() for line in message.splitlines() if line.strip()]
+    if len(lines) > 1 and len(lines[-1].split()) == 1:
+        return lines[-1].strip("`")
+    return message.strip()
+
+
+def answer_token(message: str) -> str:
+    """The normalized token of a reply's answer (see answer_text).
+
+    A rejected final token such as "blocked" thus reaches the caller instead of an incidental first word
+    like "No".
+    """
+    return normalize_single_token(answer_text(message))

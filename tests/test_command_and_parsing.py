@@ -5,6 +5,7 @@ import unittest
 
 from test_support import make_config
 
+from codette.parsing import answer_text, answer_token
 from codette.burn_down import (
     SessionState,
     build_codex_command,
@@ -105,6 +106,32 @@ class CommandAndParsingTests(unittest.TestCase):
         text_out = """OpenAI Codex\nsession id: sess-1\ncodex\nfirst\ntokens used\n10\ncodex\nsecond\n"""
         self.assertEqual(parse_session_id_from_text_output(text_out), "sess-1")
         self.assertEqual(parse_final_message_from_text_output(text_out), "second")
+
+    def test_answer_token_reads_an_answer_after_an_explanation(self) -> None:
+        explained = (
+            "The consumer-contract clause is satisfied by evidence already in the final batch: "
+            "no retest is required to answer this prompt.\n\ny"
+        )
+        for message, expected in (
+            (explained, "y"),
+            ("No retest is needed; the gates are green.\n\n`y`", "y"),
+            ("Yes, mostly.\n\nn.", "n"),
+            ("y", "y"),
+            ("`Y.`", "y"),
+            ("n\n\nThe remaining work is the wire test.", "n"),
+            ("y - all gates pass", "y"),
+            # A token the runner must reject reaches it, rather than an incidental first "No".
+            ("No implementation can continue without the device.\n\nblocked", "blocked"),
+            ("Nothing is left.\n\nno_task", "no_task"),
+            ("", ""),
+        ):
+            with self.subTest(message=message):
+                self.assertEqual(answer_token(message), expected)
+
+    def test_answer_text_keeps_the_answer_line_as_written(self) -> None:
+        self.assertEqual(answer_text("Next is the codec task.\n\n`06.522`"), "06.522")
+        self.assertEqual(answer_text("  06.522  "), "06.522")
+        self.assertEqual(answer_text("06.522\nbecause it is ready next"), "06.522\nbecause it is ready next")
 
     def test_normalize_single_token(self) -> None:
         self.assertEqual(normalize_single_token("`Y.`"), "y")

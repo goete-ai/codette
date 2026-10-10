@@ -12,7 +12,7 @@ from .event_log import EventLogger
 from .guardrails import enforce_commit_scope
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import AppConfig
-from .parsing import format_prompt, normalize_single_token
+from .parsing import answer_text, answer_token, format_prompt
 from .queuetie import task_config
 from .tracker import next_todo_task_id, parse_tracker_snapshot, reconcile_task_move
 from .ui import err, out
@@ -48,7 +48,7 @@ def _task_has_no_test_hint(task_line: str | None) -> bool:
 
 
 def _requires_tests_from_answer(cfg: AppConfig, task_id: str, answer: str) -> bool:
-    token = normalize_single_token(answer)
+    token = answer_token(answer)
     if token in cfg.behavior.yes_values:
         return True
     if token in cfg.behavior.no_values:
@@ -70,11 +70,11 @@ def derive_task_id(
     prompt = format_prompt(cfg.prompts.derive_task_id)
     response = runner.run(cfg.agent, work_dir, prompt, state, stop_controller, verbose)
 
-    token = normalize_single_token(response)
+    token = answer_token(response)
     if token in cfg.behavior.none_values:
         return None
 
-    return response.strip()
+    return answer_text(response)
 
 
 def process_task(
@@ -123,7 +123,7 @@ def process_task(
             stop_controller,
             verbose,
         )
-        token = normalize_single_token(answer)
+        token = answer_token(answer)
 
         if token in cfg.behavior.yes_values:
             break
@@ -269,7 +269,7 @@ def load_loop_state(persisted: PersistedRunState | None) -> LoopState:
 
 
 def _classify_response(cfg: AppConfig, prompt_type: str, response: str) -> str:
-    token = normalize_single_token(response)
+    token = answer_token(response)
     if prompt_type == "derive_task_id":
         if token in cfg.behavior.none_values:
             return "none"
@@ -485,11 +485,11 @@ def run_loop(
                     loop_state=current,
                     event_logger=event_logger,
                 )
-                token = normalize_single_token(derive_response)
+                token = answer_token(derive_response)
                 if token in cfg.behavior.none_values:
                     task_id = None
                 else:
-                    task_id = derive_response.strip()
+                    task_id = answer_text(derive_response)
 
                 should_validate_initial_no_task = task_id is None and current.completed_tasks == 0
                 local_task_id: str | None = None
@@ -563,7 +563,7 @@ def run_loop(
                     loop_state=current,
                     event_logger=event_logger,
                 )
-                token = normalize_single_token(answer)
+                token = answer_token(answer)
                 if token in cfg.behavior.yes_values:
                     out(f"Completed TODO series ending with: {task_id}", level="success")
                     current.phase = PHASE_SERIES_COMPLETE
@@ -622,7 +622,7 @@ def run_loop(
                     loop_state=current,
                     event_logger=event_logger,
                 )
-                token = normalize_single_token(answer)
+                token = answer_token(answer)
                 if token in cfg.behavior.yes_values:
                     current.current_task_id = None
                     current.phase = PHASE_DERIVE
@@ -745,7 +745,7 @@ def run_loop(
                     loop_state=current,
                     event_logger=event_logger,
                 )
-                token = normalize_single_token(answer)
+                token = answer_token(answer)
                 if token in cfg.behavior.yes_values:
                     current.phase = PHASE_MOVE_TO_DONE
                 elif token in cfg.behavior.no_values:
