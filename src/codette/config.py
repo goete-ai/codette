@@ -30,7 +30,6 @@ class CodexConfig:
     output_mode: str
     account_name: str | None = None
     best_account: bool = False
-    capacity_retry_seconds: int = 900
     # Set by --best-provider: report exhausted accounts to the provider selector instead of waiting.
     best_provider: bool = False
 
@@ -48,7 +47,6 @@ class ClaudeConfig:
     resume_last_session: bool = False
     sticky_session: bool = False
     output_mode: str = "json"
-    capacity_retry_seconds: int = 900
     usage_limit_retry: bool = True
     account_name: str | None = None
     best_account: bool = False
@@ -222,7 +220,6 @@ def _load_claude_config(claude_raw: Any) -> ClaudeConfig:
         resume_last_session=bool(claude_raw.get("resume_last_session", False)),
         sticky_session=bool(claude_raw.get("sticky_session", False)),
         output_mode=str(claude_raw.get("output_mode", "json")).strip().lower(),
-        capacity_retry_seconds=int(claude_raw.get("capacity_retry_seconds", 900)),
         usage_limit_retry=bool(claude_raw.get("usage_limit_retry", True)),
         refusal_fallback=claude_raw.get("refusal_fallback", []),
         refusal_fallback_codex=claude_raw.get("refusal_fallback_codex", True),
@@ -236,8 +233,6 @@ def _load_claude_config(claude_raw: Any) -> ClaudeConfig:
         raise CodetteError("claude.refusal_fallback_codex must be a boolean")
     if claude.output_mode not in {"json", "text"}:
         raise CodetteError("claude.output_mode must be 'json' or 'text'")
-    if claude.capacity_retry_seconds < 0:
-        raise CodetteError("claude.capacity_retry_seconds must be non-negative")
     if claude.initial_session_id and claude.resume_last_session:
         raise CodetteError("claude.initial_session_id and claude.resume_last_session cannot both be set")
     if (claude.initial_session_id or claude.resume_last_session) and not claude.sticky_session:
@@ -299,7 +294,6 @@ def load_config(path: Path) -> AppConfig:
         ),
         account_name=None,
         best_account=False,
-        capacity_retry_seconds=int(codex_raw.get("capacity_retry_seconds", 900)),
         mock_responses_file=_resolve_optional_path(config_dir, codex_raw.get("mock_responses_file")),
         mock_log_file=_resolve_optional_path(config_dir, codex_raw.get("mock_log_file")),
         mock_strict=bool(codex_raw.get("mock_strict", True)),
@@ -318,8 +312,6 @@ def load_config(path: Path) -> AppConfig:
     )
     if codex.output_mode not in {"json", "text"}:
         raise CodetteError("codex.output_mode must be 'json' or 'text'")
-    if codex.capacity_retry_seconds < 0:
-        raise CodetteError("codex.capacity_retry_seconds must be non-negative")
 
     if codex.initial_session_id and codex.resume_last_session:
         raise CodetteError("codex.initial_session_id and codex.resume_last_session cannot both be set")

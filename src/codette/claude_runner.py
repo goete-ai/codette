@@ -24,8 +24,10 @@ from .codex_runner import (
     ProviderExhaustedError,
     SessionState,
     SubprocessCodexRunner,
+    CAPACITY_BACKOFF_INITIAL_SECONDS,
     _ModelCapacityError,
     _wait_for_capacity_retry,
+    capacity_retry_delay,
     codex_command_mode,
     emit_streamed_agent_message,
     finish_agent_message,
@@ -275,8 +277,7 @@ class SubprocessClaudeRunner:
         if not isinstance(codex, ClaudeConfig):
             raise CodetteError("Internal error: Claude runner received a non-Claude backend config")
         claude = codex
-        capacity_deadline: float | None = None
-        backoff = 5.0
+        backoff = CAPACITY_BACKOFF_INITIAL_SECONDS
         usage_backoff = _USAGE_BACKOFF_INITIAL_SECONDS
         exhausted = self._exhausted
         while True:
@@ -319,8 +320,7 @@ class SubprocessClaudeRunner:
                 )
                 _wait_for_capacity_retry(delay, stop_controller)
                 exhausted.clear()
-                capacity_deadline = None
-                backoff = 5.0
+                backoff = CAPACITY_BACKOFF_INITIAL_SECONDS
             except _ClaudeUsageLimitError as exc:
                 if stop_controller.requested:
                     raise StopAfterTurn("Stop requested by user") from exc
@@ -360,24 +360,11 @@ class SubprocessClaudeRunner:
                     level="warning",
                 )
                 _wait_for_capacity_retry(delay, stop_controller)
-                # A usage wait can outlast the capacity window; start it afresh.
-                capacity_deadline = None
-                backoff = 5.0
+                backoff = CAPACITY_BACKOFF_INITIAL_SECONDS
             except _ModelCapacityError as exc:
                 if stop_controller.requested:
                     raise StopAfterTurn("Stop requested by user") from exc
-                if claude.capacity_retry_seconds == 0:
-                    raise
-                now = time.monotonic()
-                if capacity_deadline is None:
-                    capacity_deadline = now + claude.capacity_retry_seconds
-                remaining = capacity_deadline - now
-                if remaining <= 0:
-                    raise CodetteError(
-                        f"Transient error retry window exhausted ({claude.capacity_retry_seconds}s). {exc}"
-                    ) from exc
-                delay = min(random.uniform(backoff, backoff * 2), remaining)
-                backoff = min(backoff * 2, 60.0)
+                delay, backoff = capacity_retry_delay(backoff, exc)
                 err(f"Transient Claude error; retrying this turn in {delay:.1f}s. {exc}", level="warning")
                 _wait_for_capacity_retry(delay, stop_controller)
 
@@ -426,6 +413,7 @@ class SubprocessClaudeRunner:
         rejected_resets_at: float | None = None
         rejected_type: str | None = None
         refusal: dict | None = None
+        progressed = False
 
         with subprocess.Popen(
             cmd,
@@ -452,6 +440,8 @@ class SubprocessClaudeRunner:
                     session_id = str(event["session_id"])
                 if event.get("type") == "assistant" and event.get("error"):
                     error_code = str(event["error"])
+                elif event.get("type") in {"assistant", "user"}:
+                    progressed = True
                 if event.get("type") == "rate_limit_event":
                     rejected_resets_at = _rejected_reset_time(event, rejected_resets_at)
                     rejected_type = _rejected_limit_type(event) or rejected_type
@@ -493,7 +483,7 @@ class SubprocessClaudeRunner:
             api_status = result.get("api_error_status") if result is not None else None
             kind = claude_failure_kind(error_code, api_status, detail)
             if kind == "capacity":
-                raise _ModelCapacityError(message)
+                raise _ModelCapacityError(message, progressed=progressed)
             if kind == "usage":
                 resets_at = rejected_resets_at or parse_usage_reset_time(detail)
                 raise _ClaudeUsageLimitError(

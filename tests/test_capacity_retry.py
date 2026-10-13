@@ -16,9 +16,10 @@ from codette.codex_runner import (
     SubprocessCodexRunner,
     _ModelCapacityError,
     _codex_failure_kind,
+    _is_work_item_event,
     _wait_for_capacity_retry,
 )
-from codette.common import CodetteError, StopAfterTurn, StopController
+from codette.common import StopAfterTurn, StopController
 from codette.config import load_config
 
 
@@ -127,32 +128,66 @@ class CapacityRetryTests(unittest.TestCase):
             [(5, 10), (10, 20), (20, 40), (40, 80), (60, 120), (60, 120), (60, 120), (5, 10)],
         )
 
-    def test_retry_window_and_disabled_retries(self) -> None:
-        for budget in (0, 3):
-            with self.subTest(budget=budget):
-                cfg = make_config(codex={"capacity_retry_seconds": budget})
+    def test_retries_indefinitely(self) -> None:
+        cfg = make_config()
+        with (
+            patch.object(
+                SubprocessCodexRunner, "_run_once", side_effect=[_ModelCapacityError("capacity")] * 100 + ["done"]
+            ) as run,
+            patch("codette.codex_runner.random.uniform", side_effect=lambda low, high: high),
+            patch("codette.codex_runner._wait_for_capacity_retry") as wait,
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(
+                SubprocessCodexRunner().run(cfg.codex, Path.cwd(), "prompt", SessionState(), StopController(), False),
+                "done",
+            )
+        self.assertEqual(run.call_count, 101)
+        self.assertEqual(max(c.args[0] for c in wait.call_args_list), 120)
+
+    def test_backoff_restarts_after_an_attempt_that_did_work(self) -> None:
+        cfg = make_config()
+        failures = [_ModelCapacityError("capacity")] * 3 + [_ModelCapacityError("capacity", progressed=True)]
+        with (
+            patch.object(SubprocessCodexRunner, "_run_once", side_effect=failures + ["done"]),
+            patch("codette.codex_runner.random.uniform", side_effect=lambda low, high: low),
+            patch("codette.codex_runner._wait_for_capacity_retry") as wait,
+            redirect_stderr(io.StringIO()),
+        ):
+            SubprocessCodexRunner().run(cfg.codex, Path.cwd(), "prompt", SessionState(), StopController(), False)
+        self.assertEqual([c.args[0] for c in wait.call_args_list], [5, 10, 20, 5])
+
+    def test_progress_is_a_non_error_item(self) -> None:
+        cases = (
+            ({"type": "item.started", "item": {"type": "command_execution"}}, True),
+            ({"type": "item.completed", "item": {"type": "agent_message", "text": "hi"}}, True),
+            ({"type": "item.completed", "item": {"type": "error", "message": "Model metadata not found"}}, False),
+            ({"type": "turn.started"}, False),
+        )
+        for event, expected in cases:
+            with self.subTest(event=event):
+                self.assertIs(_is_work_item_event(json.dumps(event)), expected)
+        self.assertFalse(_is_work_item_event("item.started"))
+
+    def test_capacity_error_reports_whether_the_attempt_did_work(self) -> None:
+        failed = '{"type":"turn.failed","error":{"message":"Selected model is at capacity."}}\n'
+        command = '{"type":"item.started","item":{"type":"command_execution","command":"ls"}}\n'
+        for lines, progressed in (([failed], False), ([command, failed], True)):
+            with self.subTest(progressed=progressed), tempfile.TemporaryDirectory() as td:
+                process = MagicMock()
+                process.__enter__.return_value = process
+                process.wait.return_value = 1
+                process.stdout = iter(lines)
                 with (
-                    patch.object(
-                        SubprocessCodexRunner, "_run_once", side_effect=_ModelCapacityError("capacity")
-                    ) as run,
-                    patch("codette.codex_runner.time.monotonic", side_effect=[100, 103]),
-                    patch("codette.codex_runner._wait_for_capacity_retry") as wait,
+                    patch("codette.codex_runner.subprocess.Popen", return_value=process),
                     redirect_stderr(io.StringIO()),
+                    redirect_stdout(io.StringIO()),
                 ):
-                    with self.assertRaises(CodetteError):
-                        SubprocessCodexRunner().run(
-                            cfg.codex,
-                            Path.cwd(),
-                            "prompt",
-                            SessionState(),
-                            StopController(),
-                            False,
+                    with self.assertRaises(_ModelCapacityError) as caught:
+                        SubprocessCodexRunner()._run_once(
+                            make_config().codex, Path(td), "prompt", SessionState(), StopController(), False
                         )
-                    run.assert_called_once()
-                    if budget:
-                        self.assertEqual(wait.call_args.args[0], 3)
-                    else:
-                        wait.assert_not_called()
+                self.assertIs(caught.exception.progressed, progressed)
 
     def test_wait_is_interruptible(self) -> None:
         stop = StopController()
@@ -177,16 +212,9 @@ class CapacityRetryTests(unittest.TestCase):
             )
         )
 
-    def test_config_retry_window(self) -> None:
+    def test_obsolete_retry_window_setting_is_ignored(self) -> None:
         example = Path(__file__).resolve().parents[1] / "codette.toml.example"
-        for value in (0, 45, -1):
-            with self.subTest(value=value), tempfile.TemporaryDirectory() as td:
-                config = Path(td) / "config.toml"
-                config.write_text(
-                    example.read_text().replace("capacity_retry_seconds = 900", f"capacity_retry_seconds = {value}")
-                )
-                if value < 0:
-                    with self.assertRaisesRegex(CodetteError, "non-negative"):
-                        load_config(config)
-                else:
-                    self.assertEqual(load_config(config).codex.capacity_retry_seconds, value)
+        with tempfile.TemporaryDirectory() as td:
+            config = Path(td) / "config.toml"
+            config.write_text(example.read_text().replace("[codex]\n", "[codex]\ncapacity_retry_seconds = 0\n", 1))
+            self.assertFalse(hasattr(load_config(config).codex, "capacity_retry_seconds"))

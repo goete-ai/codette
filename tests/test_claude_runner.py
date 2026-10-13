@@ -58,6 +58,9 @@ FAKE_CLAUDE = textwrap.dedent(
     emit = lambda event: print(json.dumps(event), flush=True)
     print("[claude-code:diagnostic] not json", flush=True)
     emit({{"type": "system", "subtype": "init", "session_id": session}})
+    if reply.get("work"):
+        emit({{"type": "user", "session_id": session,
+              "message": {{"content": [{{"type": "tool_result", "content": "ran"}}]}}}})
     if "resets_at" in reply:
         emit({{"type": "rate_limit_event", "session_id": session,
               "rate_limit_info": {{"status": "rejected", "resetsAt": reply["resets_at"],
@@ -462,13 +465,18 @@ class ClaudeSubprocessTests(unittest.TestCase):
         self.assertEqual([c["prompt"] for c in calls], ["p", "p"])
         self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--resume") + 1], "sess-0")
 
-    def test_capacity_retry_disabled(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
+    def test_capacity_backoff_restarts_after_an_attempt_that_did_work(self) -> None:
+        overloaded = {"error": "overloaded", "status": 529, "text": "Overloaded"}
+        replies = [overloaded, overloaded, dict(overloaded, work=True), {"text": "ok"}]
+        with (
+            tempfile.TemporaryDirectory() as td,
+            patch("codette.codex_runner.random.uniform", side_effect=lambda low, _high: low),
+            patch("codette.claude_runner._wait_for_capacity_retry") as wait,
+        ):
             root = Path(td)
-            with FakeClaude(root, [{"error": "overloaded", "status": 529, "text": "Overloaded"}]) as fake:
-                claude = ClaudeConfig(binary=str(fake.binary), capacity_retry_seconds=0)
-                with self.assertRaisesRegex(CodetteError, "Overloaded"):
-                    run_turn(claude, root, "p", SessionState())
+            with FakeClaude(root, replies) as fake:
+                self.assertEqual(run_turn(ClaudeConfig(binary=str(fake.binary)), root, "p", SessionState()), "ok")
+        self.assertEqual([c.args[0] for c in wait.call_args_list], [5, 10, 5])
 
     def test_rejects_codex_config(self) -> None:
         with self.assertRaisesRegex(CodetteError, "non-Claude"):
@@ -519,7 +527,6 @@ class ClaudeConfigTests(unittest.TestCase):
         cases = {
             'backend = "gemini"': "backend must be one of",
             '[claude]\noutput_mode = "xml"': "claude.output_mode",
-            "[claude]\ncapacity_retry_seconds = -1": "capacity_retry_seconds",
             '[claude]\nsticky_session = true\nresume_last_session = true\ninitial_session_id = "x"': "cannot both",
             "[claude]\nresume_last_session = true": "sticky_session must be true",
             "[claude]\nsticky_session = true\nno_session_persistence = true": "no_session_persistence",

@@ -119,19 +119,19 @@ Set `backend = "claude"` at the top of the TOML (or pass `--backend claude`) to 
 instead of Codex. Each turn runs `claude -p --output-format stream-json --verbose` in the work
 directory with the prompt on stdin, configured by the `[claude]` table: `binary`, `model`, `effort`
 (`--effort`), `dangerously_skip_permissions`, `permission_mode`, `output_mode`, `extra_args`,
-`capacity_retry_seconds`, `usage_limit_retry`, and the session controls `sticky_session`, `initial_session_id`
+`usage_limit_retry`, and the session controls `sticky_session`, `initial_session_id`
 (`--resume`), `resume_last_session` (`--continue`), and `no_session_persistence`. Unattended runs need
 `dangerously_skip_permissions = true` or a permission mode that allows edits and commands.
 
 `--session-id`, `--reasoning-effort`, `--account-name`, and `--best-account` apply to whichever
 backend is active. `--fast` and `--very-fast` are Codex-only and are rejected with the Claude backend.
-Overloaded and server errors retry with the same jittered backoff and window as Codex capacity errors.
+Overloaded and server errors retry indefinitely with the same jittered backoff as Codex capacity errors.
 When Claude reports a usage limit (for example `You've hit your session limit · resets 8:40pm
 (America/Los_Angeles)`), Codette waits until the reset and retries the same turn, resuming the session
 when sticky sessions are enabled. The reset comes from the CLI's rejected `rate_limit_event` or, failing
 that, the "resets ..." text; Codette waits 30-90 seconds past it. Without a reset time it backs off
 from 1 minute, doubling to at most an hour between attempts. Waits are interruptible and continue until
-the limit clears; a usage wait restarts the capacity retry window. Billing errors with no reset time
+the limit clears; a usage wait restarts the capacity backoff. Billing errors with no reset time
 still stop the run. Set `claude.usage_limit_retry = false` to stop on any usage limit. Checkpoints record the backend, so a saved session from
 the other backend is not resumed. Mock mode (`codex.mock_responses_file`) works with either backend.
 With queuetie enabled, the Claude backend accepts `provider = "claude"` with a spec containing `model`
@@ -223,7 +223,7 @@ With `--best-account`, a Codex usage-limit failure re-queries `best` and retries
 preserving the session when sticky sessions are enabled. If no accounts are currently usable,
 Codette rechecks after 1 minute, then 2, 4, and so on, capped at 8 hours between checks. Checks continue
 until an account becomes available or you interrupt the wait. Setup and other helper errors still
-stop the run. Availability waits reset prior usage-failure counts and the model-capacity retry window.
+stop the run. Availability waits reset prior usage-failure counts and the model-capacity backoff.
 Retries stop if the same account hits its usage limit twice during that logical turn (including after
 switching away and back). This guard resets after a successful turn; availability is never cached.
 `--account-name` does not automatically switch accounts.
@@ -231,12 +231,12 @@ Transient errors matching the case-insensitive substrings in `RETRYABLE_TRANSIEN
 in `src/codette/codex_runner.py` retry using the model-capacity policy. The list covers model capacity,
 server overload, and temporary service unavailability. Recognized safety rejections remain non-retryable
 even if their messages also match a listed substring.
-These errors retry the same logical turn with jittered exponential delays: 5-10 seconds,
-10-20, 20-40, then up to 60-120 seconds. These retries keep the selected account; capacity errors
-do not count toward the usage-limit guard. `codex.capacity_retry_seconds` limits the elapsed retry
-window (default 900 seconds, 0 disables retries). Waits are interruptible, and backoff resets after a
-successful turn. The window prevents new attempts after its deadline but does not interrupt an
-in-flight Codex invocation. Other Codex errors still stop the run.
+These errors retry the same logical turn indefinitely with jittered exponential delays: 5-10 seconds,
+10-20, 20-40, then 60-120 seconds between attempts until the turn succeeds or you interrupt the wait.
+These retries keep the selected account; capacity errors do not count toward the usage-limit guard.
+Backoff resets after a successful turn, and after a failed attempt that did work (ran a command or
+produced a message) before failing, since its error starts a new outage. Other Codex errors still stop
+the run.
 Codette sets the returned directory as `CODEX_HOME` only for that Codex subprocess. Set
 `CODETTE_ACCOUNT_COMMAND` to override the helper path. Account selection flags are mutually exclusive.
 

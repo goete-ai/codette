@@ -26,8 +26,6 @@ mock_strict = true
 # - "json": machine-parsed events (default/recommended)
 # - "text": interactive-style transcript printed live
 output_mode = "text"
-# Maximum elapsed seconds for model-capacity retries (0 disables retries).
-capacity_retry_seconds = 900
 
 # Extra args passed to every `codex exec` call.
 # Example to allow autonomous editing: ["--dangerously-bypass-approvals-and-sandbox"]
@@ -62,8 +60,6 @@ dangerously_skip_permissions = true
 # permission_mode = "acceptEdits"
 # "json" prints only final messages; "text" streams each assistant message live.
 output_mode = "text"
-# Maximum elapsed seconds for overload/server-error retries (0 disables retries).
-capacity_retry_seconds = 900
 # On a usage limit (e.g. "You've hit your session limit · resets 8:40pm"), wait until
 # the reported reset and retry the same turn. Set false to stop the run instead.
 usage_limit_retry = true

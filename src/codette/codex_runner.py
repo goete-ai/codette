@@ -473,7 +473,11 @@ class ProviderExhaustedError(CodetteError):
 
 
 class _ModelCapacityError(CodetteError):
-    pass
+    """A transient capacity or overload error; progressed means the failed attempt did work first."""
+
+    def __init__(self, message: str, *, progressed: bool = False) -> None:
+        super().__init__(message)
+        self.progressed = progressed
 
 
 # Case-insensitive substrings for transient operational errors only.
@@ -515,6 +519,34 @@ def _codex_failure_kind(line: str) -> str | None:
     return "other"
 
 
+CAPACITY_BACKOFF_INITIAL_SECONDS = 5.0
+CAPACITY_BACKOFF_MAX_SECONDS = 60.0
+
+
+def capacity_retry_delay(backoff: float, exc: _ModelCapacityError) -> tuple[float, float]:
+    """The jittered wait before retrying after a capacity error, and the backoff for the next one.
+
+    Capacity errors retry indefinitely. An attempt that did work before failing ends one outage, so the
+    next failure starts a new one from the initial backoff.
+    """
+    if exc.progressed:
+        backoff = CAPACITY_BACKOFF_INITIAL_SECONDS
+    delay = random.uniform(backoff, backoff * 2)
+    return delay, min(backoff * 2, CAPACITY_BACKOFF_MAX_SECONDS)
+
+
+def _is_work_item_event(line: str) -> bool:
+    """Whether a Codex JSON event reports a turn item other than an error, i.e. the turn did work."""
+    try:
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(event, dict) or not str(event.get("type", "")).startswith("item."):
+        return False
+    item = event.get("item")
+    return not (isinstance(item, dict) and item.get("type") == "error")
+
+
 def _wait_for_capacity_retry(delay: float, stop_controller: StopController) -> None:
     deadline = time.monotonic() + delay
     while True:
@@ -546,17 +578,11 @@ class SubprocessCodexRunner:
         if not isinstance(codex, CodexConfig):
             raise CodetteError("Internal error: Codex runner received a non-Codex backend config")
         failures = self._failures
-        capacity_deadline: float | None = None
-        capacity_error: _ModelCapacityError | None = None
-        backoff = 5.0
+        backoff = CAPACITY_BACKOFF_INITIAL_SECONDS
         account_backoff = 60.0
         while True:
             if stop_controller.requested:
                 raise StopAfterTurn("Stop requested by user")
-            if capacity_deadline is not None and time.monotonic() >= capacity_deadline:
-                raise CodetteError(
-                    f"Transient error retry window exhausted ({codex.capacity_retry_seconds}s). {capacity_error}"
-                ) from capacity_error
             try:
                 response = self._run_once(codex, work_dir, prompt, state, stop_controller, verbose)
                 failures.clear()
@@ -573,27 +599,14 @@ class SubprocessCodexRunner:
                 )
                 _wait_for_capacity_retry(account_backoff, stop_controller)
                 account_backoff = min(account_backoff * 2, 8 * 60 * 60)
-                # Account availability waits can outlast both usage resets and
-                # the model-capacity window. Retry recovered accounts afresh.
+                # Account availability waits can outlast usage resets. Retry recovered accounts afresh.
                 failures.clear()
-                capacity_deadline = None
-                capacity_error = None
-                backoff = 5.0
+                backoff = CAPACITY_BACKOFF_INITIAL_SECONDS
             except _ModelCapacityError as exc:
                 account_backoff = 60.0
-                capacity_error = exc
                 if stop_controller.requested:
                     raise StopAfterTurn("Stop requested by user") from exc
-                if codex.capacity_retry_seconds == 0:
-                    raise
-                now = time.monotonic()
-                if capacity_deadline is None:
-                    capacity_deadline = now + codex.capacity_retry_seconds
-                remaining = capacity_deadline - now
-                if remaining <= 0:
-                    continue
-                delay = min(random.uniform(backoff, backoff * 2), remaining)
-                backoff = min(backoff * 2, 60.0)
+                delay, backoff = capacity_retry_delay(backoff, exc)
                 err(f"Transient Codex error; retrying this turn in {delay:.1f}s. {exc}", level="warning")
                 _wait_for_capacity_retry(delay, stop_controller)
             except _UsageLimitError as exc:
@@ -671,6 +684,7 @@ class SubprocessCodexRunner:
         failure_kind: str | None = None
         streamed_thread_id: str | None = None
         last_agent_message: str | None = None
+        progressed = False
         return_code: int
 
         def emit_agent_message(message: str) -> None:
@@ -692,6 +706,8 @@ class SubprocessCodexRunner:
                     failure = _codex_failure_kind(line)
                     if failure is not None:
                         failure_kind = failure
+                    elif not progressed:
+                        progressed = _is_work_item_event(line)
                     thread_id, agent_message = parse_codex_json_event(line)
                     if thread_id:
                         streamed_thread_id = thread_id
@@ -709,8 +725,10 @@ class SubprocessCodexRunner:
                 if codex.sticky_session and streamed_thread_id:
                     state.session_id = streamed_thread_id
                     state.consumed_initial_resume = True
-                error_class = _UsageLimitError if failure_kind == "usage" else _ModelCapacityError
-                raise error_class(f"codex exec failed ({return_code}): {err_msg}")
+                message = f"codex exec failed ({return_code}): {err_msg}"
+                if failure_kind == "usage":
+                    raise _UsageLimitError(message)
+                raise _ModelCapacityError(message, progressed=progressed)
             raise CodetteError(f"codex exec failed ({return_code}): {err_msg}")
 
         if codex.sticky_session:
