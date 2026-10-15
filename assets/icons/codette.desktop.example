@@ -1,0 +1,11 @@
+# Linux launcher template. Install a variant's icons with --default first so Icon=codette resolves,
+# replace the paths in Exec, then copy this file to ~/.local/share/applications/codette.desktop.
+[Desktop Entry]
+Type=Application
+Name=Codette
+Comment=Drive a coding agent through a task list
+Exec=/path/to/codette/run.bash --tui --config /path/to/codette.toml --work-dir /path/to/project
+Icon=codette
+Terminal=true
+Categories=Development;
+StartupNotify=false
