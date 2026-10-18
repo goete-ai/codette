@@ -28,12 +28,13 @@ class NoAvailableAccountError(CodetteError):
 class AccountResolution:
     codex_home: Path
     diagnostics: tuple[str, ...] = ()
+    name: str | None = None
 
 
 AccountHomeCache = MutableMapping[tuple[str, str], Path]
 
 
-def _account_command() -> Path:
+def codex_account_command() -> Path:
     configured = os.environ.get(_ACCOUNT_COMMAND_ENV)
     if configured:
         return Path(configured).expanduser()
@@ -143,7 +144,7 @@ def resolve_codex_account(
     if normalized_name == "":
         raise CodetteError("--account-name cannot be empty")
 
-    helper = account_command or _account_command()
+    helper = account_command or codex_account_command()
     diagnostics: tuple[str, ...] = ()
     selected_name = normalized_name
     if best_account:
@@ -164,6 +165,7 @@ def resolve_codex_account(
     return AccountResolution(
         codex_home=codex_home,
         diagnostics=diagnostics + home_diagnostics,
+        name=selected_name,
     )
 
 
@@ -193,7 +195,7 @@ def account_statuses(
         helper, binary_env, label = claude_account_command(), "CLAUDE_BIN", "Claude"
         helper_args = ["status", "--json", *(["--model", model] if model else [])]
     else:
-        helper, binary_env, label = _account_command(), "CODEX_BIN", "Codex"
+        helper, binary_env, label = codex_account_command(), "CODEX_BIN", "Codex"
         helper_args = ["status", "--json"]
     if name is not None:
         helper_args.append(name)

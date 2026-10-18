@@ -157,11 +157,12 @@ def main(argv: list[str] | None = None) -> int:
     persisted = checkpoint_store.load()
     if persisted is not None:
         if cfg.provider_selector is not None and persisted.backend in BACKENDS:
-            # The selector switches away, keeping this session, if the other provider has more capacity.
+            # The selector keeps this provider while the checkpoint's account has capacity.
             state.backend = persisted.backend
         if persisted.backend == state.backend:
             state.session_id = persisted.session_id
             state.consumed_initial_resume = persisted.consumed_initial_resume
+            state.account = persisted.account
         elif persisted.session_id:
             err(
                 f"Checkpoint session {persisted.session_id} belongs to the {persisted.backend} backend; "

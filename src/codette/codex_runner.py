@@ -9,11 +9,17 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Protocol
 
-from .account_selection import AccountHomeCache, AccountResolution, NoAvailableAccountError, resolve_codex_account
+from .account_selection import (
+    AccountHomeCache,
+    AccountResolution,
+    NoAvailableAccountError,
+    account_statuses,
+    resolve_codex_account,
+)
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import AgentConfig, CodexConfig
 from .parsing import parse_codex_json_event
@@ -51,6 +57,9 @@ class SessionState:
     session_id: str | None = None
     consumed_initial_resume: bool = False
     selected_account_home: Path | None = None
+    # Managed account the current backend's session last ran under. With --best-account, a resumed run
+    # keeps it (and its cached context) until it runs out.
+    account: str | None = None
     mock_responses: list[str] | None = None
     mock_index: int = 0
     live_output_callback: Callable[[str], None] | None = None
@@ -633,7 +642,10 @@ def _wait_for_capacity_retry(delay: float, stop_controller: StopController) -> N
 class SubprocessCodexRunner:
     def __init__(self) -> None:
         self._account_home_cache: AccountHomeCache = {}
-        self._best_account_home: Path | None = None
+        # With --best-account, the selected account is kept across turns until it hits its usage limit.
+        self._best_account: AccountResolution | None = None
+        # Whether the account a resumed session ran under has been considered for reuse.
+        self._restore_checked = False
         # Usage-limit failures per account during the current logical turn, which with
         # --best-provider can span several run() calls.
         self._failures: dict[Path, int] = {}
@@ -683,7 +695,7 @@ class SubprocessCodexRunner:
                 _wait_for_capacity_retry(delay, stop_controller)
             except _UsageLimitError as exc:
                 account_backoff = 60.0
-                self._best_account_home = None
+                self._best_account = None
                 if not codex.best_account or state.selected_account_home is None:
                     raise
                 if stop_controller.requested:
@@ -709,6 +721,39 @@ class SubprocessCodexRunner:
                     ) from exc
                 err(f"Account {home} hit its usage limit; re-querying best and retrying this turn.", level="warning")
 
+    def _restored_account(self, codex: CodexConfig, state: SessionState) -> AccountResolution | None:
+        """The account a resumed session last ran under, while it has capacity, so its cached context is kept."""
+        name = state.account
+        if name is None:
+            return None
+        try:
+            records = account_statuses("codex", codex.binary, name=name)
+            record = records[0] if records else {}
+            usable = record.get("usable") is not False or bool(record.get("error"))
+            if codex.best_provider and record.get("selection") not in (None, "subscription"):
+                usable = False  # credits only
+            account = (
+                resolve_codex_account(
+                    account_name=name,
+                    best_account=False,
+                    codex_binary=codex.binary,
+                    home_cache=self._account_home_cache,
+                )
+                if usable
+                else None
+            )
+        except CodetteError as exc:
+            err(f"Cannot reuse Codex account {name} from the checkpoint; re-querying best. {exc}", level="warning")
+            return None
+        if account is None:
+            message = f"Codex account {name} from the checkpoint has no capacity left"
+            if codex.best_provider:
+                raise ProviderExhaustedError("codex", f"{message}.", depleted=True)
+            err(f"{message}; re-querying best.", level="warning")
+            return None
+        err(f"Resuming on Codex account {name}; keeping it until it runs out.", level="info")
+        return account
+
     def _run_once(
         self,
         codex: CodexConfig,
@@ -719,8 +764,11 @@ class SubprocessCodexRunner:
         verbose: bool,
     ) -> str:
         account: AccountResolution | None
-        if codex.best_account and self._best_account_home is not None:
-            account = AccountResolution(self._best_account_home)
+        if codex.best_account and self._best_account is None and not self._restore_checked:
+            self._restore_checked = True
+            self._best_account = self._restored_account(codex, state)
+        if codex.best_account and self._best_account is not None:
+            account = self._best_account
         else:
             account = resolve_codex_account(
                 account_name=codex.account_name,
@@ -731,8 +779,9 @@ class SubprocessCodexRunner:
                 no_credits=codex.best_provider,
             )
             if codex.best_account and account is not None:
-                self._best_account_home = account.codex_home
+                self._best_account = replace(account, diagnostics=())
         environment = os.environ.copy()
+        state.account = account.name if account is not None else None
         if account is not None:
             environment["CODEX_HOME"] = str(account.codex_home)
             for diagnostic in account.diagnostics:

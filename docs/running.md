@@ -105,6 +105,9 @@ Enable tracker backup parsing/reconciliation:
 - Set `codex.output_mode = "json"` to suppress live assistant messages while retaining machine-parsed execution.
 - Inline file-diff observation is currently disabled.
 - Press `Ctrl-C` once to stop after the current turn completes (or before the next turn starts if idle between turns); press `Ctrl-C` again to stop immediately.
+  On stop, Codette prints a command that resumes the session interactively under the account it ran
+  under, so you can talk to the agent and then rerun Codette to continue (see
+  [Stopping and resuming](agents-and-accounts.md#stopping-and-resuming)).
 - For unattended operation, configure `codex.extra_args` or `codex.dangerously_bypass_approvals_and_sandbox` in `codette.toml`.
 - Set `codex.model_reasoning_effort` in config to control reasoning effort by default.
 - You can override reasoning effort per run with `--reasoning-effort <value>`.
@@ -112,6 +115,7 @@ Enable tracker backup parsing/reconciliation:
   `service_tier="fast"` and `service_tier="ultrafast"` config overrides for every turn.
 - Use `--account-name NAME` to select a managed account, or `--best-account` to select the usable
   managed account with the most capacity and keep it until usage exhaustion. Resolved homes are cached.
+  A resumed run keeps the account it was using until that account runs out.
 - You can bypass real Codex calls for tests with `codex.mock_responses_file` or `--mock-responses-file`.
 - Mock responses support JSON list, JSON object (`{"responses":[...]}`), or plain text (one response per line).
 - Set `codex.mock_log_file` (or `--mock-log-file`) to capture prompt/response JSONL for assertions.

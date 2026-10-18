@@ -86,9 +86,16 @@ class ProviderSelector:
         self._wait = _WAIT_INITIAL_SECONDS
 
     def prepare(self, cfg: AppConfig, state: SessionState, stop_controller: StopController) -> None:
-        """Choose the first provider, preferring the one the (possibly restored) session belongs to on ties."""
+        """Choose the first provider, preferring the one the (possibly restored) session belongs to on ties.
+
+        A session restored with the account it ran under stays on that provider and account, keeping its
+        cached context; the runner reports the account as depleted if it has no capacity left.
+        """
         if self.backend is None:
-            self._switch(self._choose(cfg, stop_controller, preferred=state.backend), state)
+            if state.account is not None:
+                self._switch(state.backend, state)
+            else:
+                self._switch(self._choose(cfg, stop_controller, preferred=state.backend), state)
 
     def handle_exhausted(
         self,
@@ -183,6 +190,7 @@ class ProviderSelector:
             state.session_id = self._sessions.get(backend)
             state.consumed_initial_resume = True
             state.selected_account_home = None
+            state.account = None
             state.backend = backend
         if backend != self.backend:
             err(f"Using {_LABELS[backend]}.", level="info")

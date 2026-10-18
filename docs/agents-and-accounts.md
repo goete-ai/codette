@@ -36,7 +36,8 @@ Claude account selection uses the `claude-account` helper at `claude-account` (o
 with `CODETTE_CLAUDE_ACCOUNT_COMMAND`). With `--account-name NAME` or `--best-account`, each turn runs
 `claude-account run NAME -- <claude args>`, which sets that account's `CLAUDE_CONFIG_DIR` and runs
 `claude.binary` (passed as `CLAUDE_BIN`). `--best-account` asks `claude-account best` once and keeps
-that account until it reports a usage limit. Codette then asks `best` again and retries the same turn on
+that account until it reports a usage limit (a resumed run keeps the checkpoint's account; see
+[Stopping and resuming](#stopping-and-resuming)). Codette then asks `best` again and retries the same turn on
 the new account right away. Managed accounts share session data, so a sticky session resumes on the new
 account. With `claude.model` set (for example by a queuetie override), Codette asks `best --model` for
 an account with capacity for that model. When the model changes, Codette keeps the current account if it
@@ -112,7 +113,8 @@ The example TOML files opt out; disabled integration never invokes queuetie.
 ```
 
 Named selection resolves `account home NAME` once per Codette run and caches the result. Best selection
-queries live usage with `account best` initially and keeps the selected account across turns until
+queries live usage with `account best` initially (or reuses the checkpoint's account; see
+[Stopping and resuming](#stopping-and-resuming)) and keeps the selected account across turns until
 usage exhaustion. Each selected account's home is resolved once and cached for the rest of the run.
 With `--best-account`, a Codex usage-limit failure re-queries `best` and retries the same logical turn,
 preserving the session when sticky sessions are enabled. If no accounts are currently usable,
@@ -140,6 +142,26 @@ is saved to a temp file named in the error (`Full output: ...codette_codex_failu
 Codette sets the returned directory as `CODEX_HOME` only for that Codex subprocess. Set
 `CODETTE_ACCOUNT_COMMAND` to override the helper path. Account selection flags are mutually exclusive.
 
+## Stopping and resuming
+
+With `--best-account` or `--best-provider`, the "best" account for a run in progress is the one it is
+already using: switching forfeits the cached context, so a stopped run resumes where it was rather than
+choosing again. The checkpoint records the account that the session last ran under. When you stop
+Codette, it prints a command that resumes the session interactively under that account, for example:
+
+```text
+To continue this session yourself: cd /path/to/work && claude-account run work -- --resume 5f0c...
+```
+
+Use it to talk to the agent, exit, and rerun Codette with the same flags. It picks up the same session
+(Claude's `--resume` and Codex's `resume` keep the session id) on the same provider and account,
+without asking `best` or comparing provider capacity. It checks that account's status once first: if it
+has no capacity left (for the task's Claude model, or, under `--best-provider`, only through Codex
+credits), Codette chooses again as if that account had just run out. An unreadable status keeps the
+account and lets a usage limit decide. After that, everything works as before: the account is kept until
+it hits its limit, and then Codette chooses afresh. Checkpoints written before this change have no
+account and choose as usual.
+
 ## Provider selection
 
 ```bash
@@ -164,7 +186,9 @@ model is exhausted counts for nothing. Codex accounts usable only through spendi
 nothing, and Codex account selection never falls back to credits in this mode. Unknown plans count as
 $20 plans, with a warning.
 
-Codette starts on the provider with more capacity (the restored session's provider on ties) and keeps
+Codette starts on the provider with more capacity (the restored session's provider on ties, or always
+the restored provider when the checkpoint names its account; see
+[Stopping and resuming](#stopping-and-resuming)) and keeps
 the current account until it hits its usage limit or, on Claude, has no capacity left for the task's
 model. It then chooses a provider again by capacity alone, without preferring the one it was using,
 since moving to another account loses the cached context either way. The one exception: if Claude ran

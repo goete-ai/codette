@@ -6,7 +6,7 @@ from pathlib import Path
 from time import perf_counter
 
 from .checkpoint import CheckpointStore, PersistedRunState
-from .claude_runner import agent_command_mode
+from .claude_runner import agent_command_mode, agent_resume_command
 from .codex_runner import CodexRunner, ProviderExhaustedError, SessionState
 from .event_log import EventLogger
 from .guardrails import enforce_commit_scope
@@ -247,6 +247,7 @@ def _save_checkpoint(checkpoint_store: CheckpointStore | None, loop_state: LoopS
             consumed_initial_resume=session_state.consumed_initial_resume,
             mock_index=session_state.mock_index,
             backend=session_state.backend,
+            account=session_state.account,
         )
     )
 
@@ -864,6 +865,9 @@ def run_loop(
         except StopAfterTurn:
             _save_checkpoint(checkpoint_store, current, state)
             out("Stopping after current turn.", level="warning")
+            resume = agent_resume_command(_active_config(cfg), state, work_dir)
+            if resume is not None:
+                out(f"To continue this session yourself: {resume}", level="info")
             return 130
         except CodetteError as exc:
             if current.current_task_id is None:

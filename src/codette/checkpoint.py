@@ -20,6 +20,7 @@ class PersistedRunState:
     consumed_initial_resume: bool = False
     mock_index: int = 0
     backend: str = "codex"
+    account: str | None = None
 
 
 class CheckpointStore:
@@ -87,6 +88,7 @@ class CheckpointStore:
         if mock_index < 0:
             raise CodetteError(f"Invalid checkpoint value mock_index={mock_index} in {self.path}")
         backend = str(raw.get("backend") or "codex").strip().lower()
+        account = str(raw.get("account") or "").strip() or None
 
         return PersistedRunState(
             version=version,
@@ -99,4 +101,5 @@ class CheckpointStore:
             consumed_initial_resume=consumed_initial_resume,
             mock_index=mock_index,
             backend=backend,
+            account=account,
         )

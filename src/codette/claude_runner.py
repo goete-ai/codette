@@ -16,6 +16,7 @@ from .account_selection import (
     account_statuses,
     best_claude_account,
     claude_account_command,
+    codex_account_command,
 )
 from .codex_runner import (
     NETWORK_ERROR_MESSAGES,
@@ -231,19 +232,26 @@ class SubprocessClaudeRunner:
         self._best_account: str | None = None
         self._best_account_model: str | None = None
         self._announced_account: str | None = None
+        # Whether the account a resumed session ran under has been considered for reuse.
+        self._restore_checked = False
         # With --best-account, accounts that hit a usage limit during the current logical turn,
         # which with --best-provider can span several run() calls.
         self._exhausted: dict[str, _ClaudeUsageLimitError] = {}
 
-    def _select_account(self, claude: ClaudeConfig) -> str | None:
+    def _select_account(self, claude: ClaudeConfig, state: SessionState) -> str | None:
         if claude.account_name is not None:
             account = claude.account_name.strip()
             if not account:
                 raise CodetteError("--account-name cannot be empty")
         elif not claude.best_account:
+            state.account = None
             return None
         else:
-            if self._best_account is not None and claude.model and claude.model != self._best_account_model:
+            if self._best_account is None and not self._restore_checked:
+                self._restore_checked = True
+                self._best_account = self._restored_account(claude, state)
+                self._best_account_model = claude.model
+            elif self._best_account is not None and claude.model and claude.model != self._best_account_model:
                 self._check_model_capacity(claude, self._best_account)
             if self._best_account is None:
                 self._best_account, diagnostics = best_claude_account(claude.binary, model=claude.model)
@@ -254,7 +262,31 @@ class SubprocessClaudeRunner:
         if account != self._announced_account:
             err(f"Using Claude account: {account}", level="muted")
             self._announced_account = account
+        state.account = account
         return account
+
+    def _restored_account(self, claude: ClaudeConfig, state: SessionState) -> str | None:
+        """The account a resumed session last ran under, while it has capacity, so its cached context is kept."""
+        name = state.account
+        if name is None:
+            return None
+        try:
+            records = account_statuses("claude", claude.binary, claude.model, name=name)
+        except CodetteError as exc:
+            err(f"Cannot reuse Claude account {name} from the checkpoint; re-querying best. {exc}", level="warning")
+            return None
+        record = records[0] if records else {}
+        if record.get("usable") is False and not record.get("error"):
+            message = f"Claude account {name} from the checkpoint has no capacity left"
+            if claude.model:
+                message += f" for {claude.model}"
+            if claude.best_provider:
+                raise ProviderExhaustedError("claude", f"{message}.", depleted=True)
+            err(f"{message}; re-querying best.", level="warning")
+            return None
+        err(f"Resuming on Claude account {name}; keeping it until it runs out.", level="info")
+        self._announced_account = name
+        return name
 
     def _check_model_capacity(self, claude: ClaudeConfig, account: str) -> None:
         """Keep the current account while it has capacity for the turn's model; otherwise choose again."""
@@ -290,7 +322,7 @@ class SubprocessClaudeRunner:
                 raise StopAfterTurn("Stop requested by user")
             account: str | None = None
             try:
-                account = self._select_account(claude)
+                account = self._select_account(claude, state)
                 if account in exhausted:
                     # Its usage is stale, or the limit is one `best` does not rank, such as a
                     # per-model weekly window.
@@ -518,6 +550,25 @@ def agent_command_mode(cfg: AppConfig, state: SessionState) -> str:
     if isinstance(agent, ClaudeConfig):
         return claude_command_mode(state, agent)
     return codex_command_mode(agent, state)
+
+
+def agent_resume_command(cfg: AppConfig, state: SessionState, work_dir: Path) -> str | None:
+    """A shell command that resumes the current session interactively, under the account it ran under."""
+    if cfg.codex.mock_responses_file is not None or not state.session_id:
+        return None
+    agent = cfg.agent
+    if state.backend == "claude":
+        binary, binary_env, helper = cfg.claude.binary, "CLAUDE_BIN", claude_account_command()
+        args = ["--resume", state.session_id]
+    else:
+        binary, binary_env, helper = cfg.codex.binary, "CODEX_BIN", codex_account_command()
+        args = ["resume", state.session_id]
+    if state.account is not None and (agent.best_account or agent.account_name is not None):
+        prefix = [] if binary == state.backend else [f"{binary_env}={binary}"]
+        cmd = [*prefix, str(helper), "run", state.account, "--", *args]
+    else:
+        cmd = [binary, *args]
+    return f"cd {shlex.quote(str(work_dir))} && {' '.join(shlex.quote(part) for part in cmd)}"
 
 
 class ProviderRunner:
