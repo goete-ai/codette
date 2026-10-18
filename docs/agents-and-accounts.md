@@ -19,7 +19,8 @@ directory with the prompt on stdin, configured by the `[claude]` table: `binary`
 
 `--session-id`, `--reasoning-effort`, `--account-name`, and `--best-account` apply to whichever
 backend is active. `--fast` and `--very-fast` are Codex-only and are rejected with the Claude backend.
-Overloaded and server errors retry indefinitely with the same jittered backoff as Codex capacity errors.
+Overloaded, server and network errors (for example `Can't reach the API server ... (EAI_AGAIN)`) retry
+indefinitely with the same jittered backoff as Codex capacity errors.
 When Claude reports a usage limit (for example `You've hit your session limit · resets 8:40pm
 (America/Los_Angeles)`), Codette waits until the reset and retries the same turn, resuming the session
 when sticky sessions are enabled. The reset comes from the CLI's rejected `rate_limit_event` or, failing

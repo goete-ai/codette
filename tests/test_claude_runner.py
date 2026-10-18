@@ -202,6 +202,11 @@ class ClaudeCommandTests(unittest.TestCase):
         self.assertEqual(claude_failure_kind("overloaded", None, ""), "capacity")
         self.assertEqual(claude_failure_kind(None, 529, ""), "capacity")
         self.assertEqual(claude_failure_kind(None, None, "Server is overloaded"), "capacity")
+        self.assertEqual(
+            claude_failure_kind(None, None, "API Error: Can\u2019t reach the API server \u2014 check your internet or DNS (EAI_AGAIN)"),
+            "capacity",
+        )
+        self.assertEqual(claude_failure_kind(None, None, "fetch failed: ECONNRESET"), "capacity")
         self.assertEqual(claude_failure_kind("rate_limit", 429, ""), "usage")
         self.assertEqual(claude_failure_kind("model_not_found", 404, "no such model"), "other")
         self.assertEqual(claude_failure_kind(None, None, "You\u2019ve hit your session limit"), "usage")
@@ -464,6 +469,22 @@ class ClaudeSubprocessTests(unittest.TestCase):
         wait.assert_called_once()
         self.assertEqual([c["prompt"] for c in calls], ["p", "p"])
         self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--resume") + 1], "sess-0")
+
+    def test_network_errors_retry_until_the_turn_succeeds(self) -> None:
+        network = {"error": "unknown", "text": "API Error: Can\u2019t reach the API server \u2014 check your internet or DNS (EAI_AGAIN)"}
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with (
+                FakeClaude(root, [network] * 40 + [{"text": "ok"}]) as fake,
+                patch("codette.claude_runner._wait_for_capacity_retry") as wait,
+            ):
+                claude = ClaudeConfig(binary=str(fake.binary), sticky_session=True)
+                self.assertEqual(run_turn(claude, root, "p", SessionState()), "ok")
+                self.assertEqual(len(fake.calls()), 41)
+        delays = [c.args[0] for c in wait.call_args_list]
+        # Far beyond the old 900s window, with each delay capped at 60-120s.
+        self.assertGreater(sum(delays), 900)
+        self.assertTrue(all(5 <= d <= 120 for d in delays), delays)
 
     def test_capacity_backoff_restarts_after_an_attempt_that_did_work(self) -> None:
         overloaded = {"error": "overloaded", "status": 529, "text": "Overloaded"}
