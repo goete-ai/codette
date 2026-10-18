@@ -189,6 +189,19 @@ class CapacityRetryTests(unittest.TestCase):
                         )
                 self.assertIs(caught.exception.progressed, progressed)
 
+    def test_network_failures_are_transient(self) -> None:
+        messages = (
+            "Reconnecting... 2/2 (Connection failed: error sending request)",
+            "Error running remote compact task: Connection failed: error sending request",
+            "stream disconnected before completion: error sending request for url",
+            "API Error: Can\u2019t reach the API server \u2014 check your internet or DNS (EAI_AGAIN)",
+        )
+        for message in messages:
+            with self.subTest(message=message):
+                self.assertEqual(_codex_failure_kind(json.dumps({"type": "error", "message": message})), "capacity")
+        self.assertEqual(_codex_failure_kind("ERROR: connection reset by peer"), "capacity")
+        self.assertEqual(_codex_failure_kind(json.dumps({"type": "error", "message": "Unauthorized"})), "other")
+
     def test_wait_is_interruptible(self) -> None:
         stop = StopController()
 

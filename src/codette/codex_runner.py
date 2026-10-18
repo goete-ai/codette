@@ -488,6 +488,27 @@ RETRYABLE_TRANSIENT_ERROR_MESSAGES = [
     "This content was flagged for possible",
 ]
 
+# Lower-case fragments of connection failures, retried like capacity errors. Covers Codex
+# ("Connection failed: error sending request", "stream disconnected") and Claude Code
+# ("Can't reach the API server ... (EAI_AGAIN)") wording.
+NETWORK_ERROR_MESSAGES = [
+    "connection failed",
+    "error sending request",
+    "stream disconnected",
+    "can't reach the api server",
+    "connection error",
+    "connection reset",
+    "connection refused",
+    "dns error",
+    "request timed out",
+    "socket hang up",
+    "eai_again",
+    "enotfound",
+    "econnreset",
+    "econnrefused",
+    "etimedout",
+]
+
 
 _FAILURE_SUMMARY_MAX_MESSAGES = 5
 _FAILURE_SUMMARY_MAX_LINE_CHARS = 500
@@ -558,6 +579,8 @@ def _codex_failure_kind(line: str) -> str | None:
     normalized = message.lower().replace("\u2019", "'")
     if isinstance(code, str) and code.replace("_", "").lower() == "usagelimitexceeded":
         return "usage"
+    if any(fragment in normalized for fragment in NETWORK_ERROR_MESSAGES):
+        return "capacity"
     if any(fragment.lower() in normalized for fragment in RETRYABLE_TRANSIENT_ERROR_MESSAGES if fragment.strip()):
         return "capacity"
     if any(fragment in normalized for fragment in (

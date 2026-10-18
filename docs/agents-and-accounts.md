@@ -124,7 +124,8 @@ switching away and back). This guard resets after a successful turn; availabilit
 `--account-name` does not automatically switch accounts.
 Transient errors matching the case-insensitive substrings in `RETRYABLE_TRANSIENT_ERROR_MESSAGES`
 in `src/codette/codex_runner.py` retry using the model-capacity policy. The list covers model capacity,
-server overload, and temporary service unavailability. Recognized safety rejections remain non-retryable
+server overload, and temporary service unavailability. Network failures matching `NETWORK_ERROR_MESSAGES`
+(for example `Connection failed: error sending request`, `stream disconnected`) retry the same way. Recognized safety rejections remain non-retryable
 even if their messages also match a listed substring.
 These errors retry the same logical turn indefinitely with jittered exponential delays: 5-10 seconds,
 10-20, 20-40, then 60-120 seconds between attempts until the turn succeeds or you interrupt the wait.

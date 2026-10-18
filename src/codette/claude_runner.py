@@ -18,6 +18,7 @@ from .account_selection import (
     claude_account_command,
 )
 from .codex_runner import (
+    NETWORK_ERROR_MESSAGES,
     RETRYABLE_TRANSIENT_ERROR_MESSAGES,
     CodexRunner,
     MockCodexRunner,
@@ -42,18 +43,6 @@ from .ui import err
 _CLAUDE_CAPACITY_ERRORS = {"overloaded", "server_error"}
 _CLAUDE_USAGE_ERRORS = {"rate_limit", "billing_error"}
 _CLAUDE_USAGE_LIMIT_MESSAGES = ("hit your session limit", "hit your limit", "usage limit")
-# Lower-case fragments of connection failures, e.g. "Can't reach the API server ... (EAI_AGAIN)".
-_CLAUDE_NETWORK_ERROR_MESSAGES = (
-    "can't reach the api server",
-    "eai_again",
-    "enotfound",
-    "econnreset",
-    "econnrefused",
-    "etimedout",
-    "socket hang up",
-    "connection error",
-    "request timed out",
-)
 
 # Usage-limit waits: margin past the reported reset, and backoff when no reset time is known.
 _USAGE_RESET_MARGIN_SECONDS = (30.0, 90.0)
@@ -210,7 +199,7 @@ def claude_failure_kind(error_code: str | None, api_status: object, message: str
     normalized = message.lower().replace("\u2019", "'")
     if any(fragment in normalized for fragment in _CLAUDE_USAGE_LIMIT_MESSAGES):
         return "usage"
-    if any(fragment in normalized for fragment in _CLAUDE_NETWORK_ERROR_MESSAGES):
+    if any(fragment in normalized for fragment in NETWORK_ERROR_MESSAGES):
         return "capacity"
     if any(fragment.lower() in normalized for fragment in RETRYABLE_TRANSIENT_ERROR_MESSAGES):
         return "capacity"

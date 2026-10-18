@@ -12,7 +12,12 @@ from unittest.mock import MagicMock, patch
 from test_claude_runner import FakeClaude, run_turn
 from test_support import make_config
 
-from codette.codex_runner import SessionState, SubprocessCodexRunner, summarize_failure_output
+from codette.codex_runner import (
+    SessionState,
+    SubprocessCodexRunner,
+    _ModelCapacityError,
+    summarize_failure_output,
+)
 from codette.common import CodetteError, StopController
 from codette.config import ClaudeConfig
 
@@ -75,19 +80,29 @@ class SummarizeFailureOutputTests(unittest.TestCase):
 
 
 class CodexFailureOutputTests(unittest.TestCase):
-    def test_remote_connection_failure_is_short_with_full_output_saved(self) -> None:
-        lines = NOISE * 250 + REMOTE_FAILURE
-        exc = run_codex_lines(lines)
+    def test_remote_connection_failure_is_short_and_retryable(self) -> None:
+        with patch("codette.codex_runner.save_failure_output") as save:
+            exc = run_codex_lines(NOISE * 250 + REMOTE_FAILURE)
+        save.assert_not_called()
+        self.assertIsInstance(exc, _ModelCapacityError)
+        message = str(exc)
+        self.assertLess(len(message), 1000, message)
+        self.assertTrue(message.startswith("codex exec failed (1): Reconnecting... 1/2"), message)
+        self.assertIn("Error running remote compact task: Connection failed: error sending request", message)
+        self.assertNotIn("aggregated_output", message)
+
+    def test_fatal_failure_is_short_with_full_output_saved(self) -> None:
+        fatal = '{"type":"turn.failed","error":{"message":"Unauthorized: invalid token"}}'
+        exc = run_codex_lines(NOISE * 250 + [fatal])
+        self.assertNotIsInstance(exc, _ModelCapacityError)
         message = str(exc)
         path = saved_output(message)
         try:
             self.assertLess(len(message), 1000, message)
-            self.assertTrue(message.startswith("codex exec failed (1): Reconnecting... 1/2"), message)
-            self.assertIn("Error running remote compact task: Connection failed: error sending request", message)
-            self.assertNotIn("aggregated_output", message)
+            self.assertTrue(message.startswith("codex exec failed (1): Unauthorized: invalid token\nFull output: "))
             saved = path.read_text()
             self.assertIn("aggregated_output", saved)
-            self.assertTrue(saved.rstrip().endswith(REMOTE_FAILURE[-1]))
+            self.assertTrue(saved.rstrip().endswith(fatal))
         finally:
             path.unlink(missing_ok=True)
 
