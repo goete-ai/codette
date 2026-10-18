@@ -78,6 +78,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Use the Codex Ultrafast service tier for every turn (requires eligible access and model)",
     )
     parser.add_argument(
+        "--codex-transport",
+        choices=["exec", "server"],
+        default=None,
+        help=(
+            "Override codex.transport: run Codex turns with `codex exec` or through the account's "
+            "app-server daemon, which the Codex TUI shares"
+        ),
+    )
+    parser.add_argument(
         "--mock-responses-file",
         default=None,
         help="Use local mock responses instead of invoking codex (overrides codex.mock_responses_file)",
@@ -198,6 +207,8 @@ def apply_cli_overrides(cfg: AppConfig, args: argparse.Namespace) -> None:
         cfg.codex.extra_args.extend(["-c", 'service_tier="fast"'])
     if args.very_fast:
         cfg.codex.extra_args.extend(["-c", 'service_tier="ultrafast"'])
+    if args.codex_transport:
+        cfg.codex.transport = args.codex_transport
     if args.mock_responses_file:
         cfg.codex.mock_responses_file = Path(args.mock_responses_file).resolve()
     if args.mock_log_file:

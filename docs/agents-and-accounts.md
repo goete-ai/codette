@@ -3,6 +3,45 @@
 Which agent Codette drives, which account it runs under, and how it handles usage limits, capacity
 errors and refusals. Command-line basics are in [running.md](running.md).
 
+## Codex app-server transport
+
+```bash
+./run.bash --work-dir path/to/subdir --codex-transport server
+```
+
+By default each Codex turn runs `codex exec`. With `codex.transport = "server"` (or `--codex-transport
+server`), Codette instead runs turns through the account's Codex app-server daemon, the long-lived process
+the interactive Codex TUI also uses. Codette connects to `$CODEX_HOME/app-server-control/app-server-control.sock`
+for the selected account (starting the daemon with `codex app-server daemon start` if it is not running),
+resumes or starts the session there, and runs the turn with `turn/start`. Because Codette and the TUI are
+then clients of the same daemon, you can open the session in Codex on the same account (`account run NAME --
+resume SESSION`, as printed when Codette stops) while Codette runs, and watch or steer it. If the session
+already has a turn running when Codette gets to it, for example one you started from the TUI, Codette waits
+for that turn to finish before starting its own. Interrupting Codette immediately (a second Ctrl-C) also
+interrupts its turn in the daemon, which would otherwise keep running. A turn interrupted from elsewhere stops
+the run. Failures are classified by the daemon's error codes: `usageLimitExceeded` is a usage limit;
+overload, server, rate-limit and connection errors retry as transient errors.
+
+Turns are unattended as with `codex exec` (approvals off), and `dangerously_bypass_approvals_and_sandbox`
+selects the `danger-full-access` sandbox. `codex.extra_args` may contain only `-c key=value`, `--enable`,
+`--disable` and `--model`; `--fast` and `--very-fast` work. `codex.resume_last_session` is not supported;
+use `codex.initial_session_id` or `--session-id`.
+
+A daemon keeps every session it has loaded, and that home's writer lock, until it exits: interrupting a turn,
+closing the TUI and even `codex app-server daemon restart` (which reloads them) do not release it, and a
+`codex exec` on the same account then fails with `thread ... already has an active writer`. Writer locks are
+per account, so they do not stop two accounts writing one session. Codette handles this as follows:
+
+- When `codex exec` fails with that error and the account's daemon holds the session (for example because
+  you opened it in the Codex TUI), Codette switches to the server transport for the rest of the run and
+  retries the turn through that daemon, waiting first for any turn running there. If the configuration
+  cannot run through the daemon (unsupported `codex.extra_args`), it instead waits for any running turn,
+  releases the session by archiving and then unarchiving it (which unloads it from every daemon and keeps
+  its history), and retries once with `codex exec`. If no daemon holds the session (another `codex exec`
+  does), the error stops the run.
+- With the server transport, when `--best-account` moves the session to another account, Codette first
+  releases it from the previous account's daemon.
+
 ## Claude backend
 
 ```bash

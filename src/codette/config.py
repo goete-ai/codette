@@ -12,6 +12,9 @@ except ModuleNotFoundError as exc:  # pragma: no cover
     raise SystemExit("Python 3.11+ is required (tomllib missing).") from exc
 
 
+CODEX_TRANSPORTS = ("exec", "server")
+
+
 @dataclass
 class CodexConfig:
     binary: str
@@ -32,6 +35,8 @@ class CodexConfig:
     best_account: bool = False
     # Set by --best-provider: report exhausted accounts to the provider selector instead of waiting.
     best_provider: bool = False
+    # "exec" runs `codex exec` per turn; "server" runs turns through the account's app-server daemon.
+    transport: str = "exec"
 
 
 @dataclass
@@ -309,9 +314,12 @@ def load_config(path: Path) -> AppConfig:
         resume_last_session=bool(codex_raw.get("resume_last_session", False)),
         sticky_session=bool(codex_raw.get("sticky_session", False)),
         output_mode=str(codex_raw.get("output_mode", "json")).strip().lower(),
+        transport=str(codex_raw.get("transport", "exec")).strip().lower(),
     )
     if codex.output_mode not in {"json", "text"}:
         raise CodetteError("codex.output_mode must be 'json' or 'text'")
+    if codex.transport not in CODEX_TRANSPORTS:
+        raise CodetteError(f"codex.transport must be one of {', '.join(CODEX_TRANSPORTS)}")
 
     if codex.initial_session_id and codex.resume_last_session:
         raise CodetteError("codex.initial_session_id and codex.resume_last_session cannot both be set")

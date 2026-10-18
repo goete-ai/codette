@@ -120,6 +120,9 @@ Enable tracker backup parsing/reconciliation:
 - Mock responses support JSON list, JSON object (`{"responses":[...]}`), or plain text (one response per line).
 - Set `codex.mock_log_file` (or `--mock-log-file`) to capture prompt/response JSONL for assertions.
 - `codex.mock_strict = true` fails when mock responses are exhausted; `false` reuses the last response.
+- Set `codex.transport = "server"` (or pass `--codex-transport server`) to run Codex turns through the
+  account's app-server daemon instead of `codex exec`, so the Codex TUI can share the session (see
+  [Codex app-server transport](agents-and-accounts.md#codex-app-server-transport)).
 - To resume an existing conversation/session, set:
   - `codex.sticky_session = true`
   - `codex.initial_session_id = "<session-id>"` (or `codex.resume_last_session = true`)

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Protocol
@@ -20,6 +21,7 @@ from .account_selection import (
     account_statuses,
     resolve_codex_account,
 )
+from . import codex_app_server
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import AgentConfig, CodexConfig
 from .parsing import parse_codex_json_event
@@ -276,9 +278,8 @@ def emit_work_dir_diff_inline(diff_text: str) -> None:
         ui.emit(line, stream=sys.stdout, level=_diff_line_level(line), transcript_role="file_diff")
 
 
-def build_codex_command(
-    codex: CodexConfig, work_dir: Path, prompt: str, state: SessionState, output_last_message_path: Path
-) -> list[str]:
+def codex_session_selector(codex: CodexConfig, state: SessionState) -> tuple[bool, str | None]:
+    """Whether this turn resumes a session, and which: a session id, "--last", or None."""
     use_resume = codex.sticky_session and (
         state.session_id is not None
         or (not state.consumed_initial_resume and (codex.initial_session_id is not None or codex.resume_last_session))
@@ -292,6 +293,13 @@ def build_codex_command(
                 session_selector = codex.initial_session_id
             elif codex.resume_last_session:
                 session_selector = "--last"
+    return use_resume, session_selector
+
+
+def build_codex_command(
+    codex: CodexConfig, work_dir: Path, prompt: str, state: SessionState, output_last_message_path: Path
+) -> list[str]:
+    use_resume, session_selector = codex_session_selector(codex, state)
 
     cmd = [codex.binary, "exec", "--output-last-message", str(output_last_message_path)]
     if use_resume:
@@ -457,6 +465,18 @@ def finish_agent_message(
 
 class _UsageLimitError(CodetteError):
     pass
+
+
+class _ActiveWriterError(CodetteError):
+    """``codex exec`` could not resume a session because another process, usually the account's
+    app-server daemon, holds its writer lock."""
+
+    def __init__(self, message: str, thread_id: str) -> None:
+        super().__init__(message)
+        self.thread_id = thread_id
+
+
+ACTIVE_WRITER_MESSAGE = "already has an active writer"
 
 
 class ProviderExhaustedError(CodetteError):
@@ -639,6 +659,187 @@ def _wait_for_capacity_retry(delay: float, stop_controller: StopController) -> N
         time.sleep(min(remaining, 0.1))
 
 
+# App-server error codes (TurnError.codexErrorInfo) retried like capacity errors.
+_SERVER_CAPACITY_ERRORS = {
+    "serverOverloaded",
+    "internalServerError",
+    "rateLimitExceeded",
+    "httpConnectionFailed",
+    "responseStreamConnectionFailed",
+    "responseStreamDisconnected",
+    "responseTooManyFailedAttempts",
+}
+# Items that do not show the turn did work.
+_SERVER_NON_WORK_ITEMS = {"userMessage", "hookPrompt", "error"}
+
+
+def _parse_config_value(raw: str) -> object:
+    try:
+        return tomllib.loads(f"value = {raw}")["value"]
+    except tomllib.TOMLDecodeError:
+        return raw
+
+
+def _server_session_params(codex: CodexConfig, work_dir: Path) -> tuple[dict[str, object], dict[str, object]]:
+    """thread/start and thread/resume parameters, and per-turn overrides, equivalent to the exec command line."""
+    config: dict[str, object] = {}
+    model = codex.model
+    service_tier: object = None
+    args = list(codex.extra_args)
+    while args:
+        arg = args.pop(0)
+        if arg in {"-c", "--config"} and args:
+            key, sep, raw = args.pop(0).partition("=")
+            if not sep:
+                raise CodetteError(f"codex.extra_args: expected key=value after {arg}")
+            value = _parse_config_value(raw.strip())
+            if key.strip() == "service_tier":
+                service_tier = value
+            else:
+                config[key.strip()] = value
+        elif arg in {"--enable", "--disable"} and args:
+            config[f"features.{args.pop(0)}"] = arg == "--enable"
+        elif arg in {"-m", "--model"} and args:
+            model = args.pop(0)
+        else:
+            raise CodetteError(
+                f'codex.extra_args entry {arg!r} is not supported with codex.transport = "server"; '
+                "use -c key=value, --enable, --disable or --model"
+            )
+    # Unattended like `codex exec`: never ask for approval.
+    params: dict[str, object] = {"cwd": str(work_dir), "approvalPolicy": "never"}
+    if codex.dangerously_bypass_approvals_and_sandbox:
+        params["sandbox"] = "danger-full-access"
+    if model:
+        params["model"] = model
+    if config:
+        params["config"] = config
+    if service_tier is not None:
+        params["serviceTier"] = service_tier
+    turn: dict[str, object] = {}
+    if model:
+        turn["model"] = model
+    if codex.model_reasoning_effort:
+        turn["effort"] = codex.model_reasoning_effort
+    return params, turn
+
+
+def _turn_error_kind(error: dict[str, object]) -> str:
+    info = error.get("codexErrorInfo")
+    if info == "usageLimitExceeded":
+        return "usage"
+    if (isinstance(info, str) and info in _SERVER_CAPACITY_ERRORS) or (
+        isinstance(info, dict) and any(key in _SERVER_CAPACITY_ERRORS for key in info)
+    ):
+        return "capacity"
+    return _codex_failure_kind(json.dumps({"type": "error", "message": str(error.get("message", ""))})) or "other"
+
+
+def _wait_for_thread_idle(
+    connection: codex_app_server.AppServerConnection, thread_id: str, stop_controller: StopController
+) -> None:
+    """Wait for a turn someone else started in this thread to end."""
+    while True:
+        if stop_controller.requested:
+            raise StopAfterTurn("Stop requested by user")
+        for message in connection.messages(1.0):
+            params = message.get("params") or {}
+            if message.get("method") == "turn/completed" and params.get("threadId") == thread_id:
+                return
+            if stop_controller.requested:
+                raise StopAfterTurn("Stop requested by user")
+        if codex_app_server.thread_status(connection, thread_id) != "active":
+            return
+
+
+def _run_app_server_turn(
+    connection: codex_app_server.AppServerConnection,
+    codex: CodexConfig,
+    thread_id: str,
+    prompt: str,
+    turn_overrides: dict[str, object],
+    state: SessionState,
+    stop_controller: StopController,
+) -> str:
+    stream_messages = codex.output_mode == "text"
+    raw_tail = ""
+    error_messages: list[str] = []
+    last_agent_message: str | None = None
+    progressed = False
+    turn_id: str | None = None
+    try:
+        result = connection.request(
+            "turn/start",
+            {"threadId": thread_id, "input": [{"type": "text", "text": prompt, "text_elements": []}], **turn_overrides},
+        )
+        turn_id = str(result["turn"]["id"])
+        while True:
+            completed: dict[str, object] | None = None
+            for message in connection.messages(1.0):
+                raw_tail = (raw_tail + json.dumps(message) + "\n")[-262_144:]
+                method = message.get("method")
+                params = message.get("params") or {}
+                if "id" in message and method:
+                    # Approval or input requests; turns run with approvals off, so refuse anything else.
+                    connection.respond_error(message["id"], "codette does not answer app-server requests")
+                    err(f"Declined an unexpected Codex app-server request: {method}", level="warning")
+                    continue
+                if params.get("threadId") not in (None, thread_id):
+                    continue
+                item = params.get("item") or {}
+                if method == "item/started" and item.get("type") not in _SERVER_NON_WORK_ITEMS:
+                    progressed = True
+                elif method == "item/completed" and item.get("type") == "agentMessage":
+                    text = str(item.get("text") or "")
+                    if text.strip():
+                        last_agent_message = text
+                        emit_streamed_agent_message(text, state, stream_messages)
+                elif method == "error":
+                    detail = (params.get("error") or {}).get("message")
+                    if detail:
+                        error_messages = (error_messages + [str(detail)])[-20:]
+                elif method == "turn/completed" and (params.get("turn") or {}).get("id") == turn_id:
+                    completed = params["turn"]
+                    break
+            if completed is not None:
+                break
+    except KeyboardInterrupt:
+        # The turn runs in the daemon and would outlive Codette; stop it too.
+        if turn_id is not None:
+            try:
+                connection.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=5)
+            except CodetteError:
+                pass
+        raise
+    except codex_app_server.AppServerError as exc:
+        raise CodetteError(f"Codex app-server turn failed: {exc}") from exc
+
+    status = completed.get("status")
+    if status == "completed":
+        if last_agent_message is None:
+            raise CodetteError("Codex app-server turn completed without a final assistant message")
+        finish_agent_message(last_agent_message, last_agent_message, state, stream_messages)
+        if stop_controller.requested:
+            raise StopAfterTurn("Stop requested by user")
+        return last_agent_message
+    if status == "interrupted":
+        raise CodetteError(
+            "Codex turn was interrupted outside Codette (for example from the Codex TUI attached to this session)"
+        )
+    error = completed.get("error") if isinstance(completed.get("error"), dict) else {}
+    assert isinstance(error, dict)
+    if error.get("message"):
+        error_messages = (error_messages + [str(error["message"])])[-20:]
+    summary = summarize_failure_output(error_messages, raw_tail)
+    kind = _turn_error_kind(error)
+    failure = f"Codex app-server turn failed: {summary}"
+    if kind == "usage":
+        raise _UsageLimitError(failure)
+    if kind == "capacity":
+        raise _ModelCapacityError(failure, progressed=progressed)
+    raise CodetteError(failure + save_failure_output("codette_codex_failure_", raw_tail))
+
+
 class SubprocessCodexRunner:
     def __init__(self) -> None:
         self._account_home_cache: AccountHomeCache = {}
@@ -646,6 +847,12 @@ class SubprocessCodexRunner:
         self._best_account: AccountResolution | None = None
         # Whether the account a resumed session ran under has been considered for reuse.
         self._restore_checked = False
+        # The Codex home the latest turn ran under.
+        self._home = codex_app_server.default_codex_home()
+        # With codex.transport = "server", the home whose daemon each thread was last loaded into.
+        self._loaded_in: dict[str, Path] = {}
+        # Use the server transport for the rest of the run: `codex exec` found the session held by a daemon.
+        self._server_fallback = False
         # Usage-limit failures per account during the current logical turn, which with
         # --best-provider can span several run() calls.
         self._failures: dict[Path, int] = {}
@@ -664,6 +871,7 @@ class SubprocessCodexRunner:
         failures = self._failures
         backoff = CAPACITY_BACKOFF_INITIAL_SECONDS
         account_backoff = 60.0
+        released: set[str] = set()
         while True:
             if stop_controller.requested:
                 raise StopAfterTurn("Stop requested by user")
@@ -671,6 +879,17 @@ class SubprocessCodexRunner:
                 response = self._run_once(codex, work_dir, prompt, state, stop_controller, verbose)
                 failures.clear()
                 return response
+            except _ActiveWriterError as exc:
+                if exc.thread_id in released:
+                    raise
+                try:
+                    recovered = self._recover_active_writer(codex, work_dir, exc, stop_controller)
+                except CodetteError as recovery_error:
+                    err(f"Could not recover Codex session {exc.thread_id}: {recovery_error}", level="warning")
+                    recovered = False
+                if not recovered:
+                    raise
+                released.add(exc.thread_id)
             except NoAvailableAccountError as exc:
                 if codex.best_provider:
                     failures.clear()
@@ -720,6 +939,124 @@ class SubprocessCodexRunner:
                         "codex", f"Codex account {home} hit its usage limit. {exc}", depleted=True
                     ) from exc
                 err(f"Account {home} hit its usage limit; re-querying best and retrying this turn.", level="warning")
+
+    def _recover_active_writer(
+        self, codex: CodexConfig, work_dir: Path, exc: _ActiveWriterError, stop_controller: StopController
+    ) -> bool:
+        """Handle a session that this account's app-server daemon holds, typically left loaded by an interactive
+        Codex session: switch this run to the server transport and join it there, or, if this configuration
+        cannot run through the daemon, release the session. Returns whether the turn can be retried."""
+        thread_id = exc.thread_id
+        connection = codex_app_server.connect(self._home, binary=codex.binary, start=False)
+        if connection is None:
+            return False  # held by another process, such as a concurrent `codex exec`
+        with connection:
+            status = codex_app_server.thread_status(connection, thread_id)
+            if status == "notLoaded":
+                return False
+            try:
+                _server_session_params(codex, work_dir)
+            except CodetteError as unsupported:
+                err(f"Cannot join Codex session {thread_id} through the app-server: {unsupported}", level="warning")
+            else:
+                err(
+                    f"Codex session {thread_id} is held by the app-server for {self._home} (for example by the "
+                    "Codex TUI); running this and later turns through it.",
+                    level="warning",
+                )
+                self._server_fallback = True
+                return True
+            announced = False
+            while status == "active":
+                if not announced:
+                    err(
+                        f"Codex session {thread_id} has a turn running in the app-server for {self._home} "
+                        "(for example one started from the Codex TUI); waiting for it to finish.",
+                        level="warning",
+                    )
+                    announced = True
+                _wait_for_capacity_retry(5.0, stop_controller)
+                status = codex_app_server.thread_status(connection, thread_id)
+            err(
+                f"Codex session {thread_id} is held by the app-server for {self._home}; releasing it and retrying.",
+                level="warning",
+            )
+            codex_app_server.release_thread(connection, thread_id)
+        return True
+
+    def _run_server_turn(
+        self,
+        codex: CodexConfig,
+        work_dir: Path,
+        prompt: str,
+        state: SessionState,
+        stop_controller: StopController,
+        verbose: bool,
+        home: Path,
+    ) -> str:
+        """Run one turn through the account's app-server daemon (codex.transport = "server")."""
+        use_resume, selector = codex_session_selector(codex, state)
+        if selector == "--last":
+            raise CodetteError(
+                'codex.resume_last_session is not supported with codex.transport = "server"; '
+                "set codex.initial_session_id or pass --session-id"
+            )
+        thread_params, turn_overrides = _server_session_params(codex, work_dir)
+        if use_resume and selector is not None:
+            previous = self._loaded_in.get(selector)
+            if previous is not None and previous != home:
+                self._release_elsewhere(codex, previous, selector)
+
+        def started() -> None:
+            err(f"Starting the Codex app-server daemon for {home}.", level="muted")
+
+        connection = codex_app_server.connect(home, binary=codex.binary, on_start=started)
+        assert connection is not None
+        with connection:
+            try:
+                if use_resume and selector is not None:
+                    if verbose:
+                        err(f"[app-server {home}] thread/resume {selector}", level="muted")
+                    result = connection.request(
+                        "thread/resume", {**thread_params, "threadId": selector, "excludeTurns": True}
+                    )
+                else:
+                    if verbose:
+                        err(f"[app-server {home}] thread/start in {work_dir}", level="muted")
+                    result = connection.request(
+                        "thread/start", {**thread_params, **({"ephemeral": True} if codex.ephemeral else {})}
+                    )
+            except codex_app_server.AppServerError as exc:
+                raise CodetteError(f"Codex app-server could not open the session: {exc}") from exc
+            thread = result["thread"]
+            thread_id = str(thread["id"])
+            self._loaded_in[thread_id] = home
+            if codex.sticky_session:
+                state.session_id = thread_id
+                state.consumed_initial_resume = True
+            if (thread.get("status") or {}).get("type") == "active":
+                err(
+                    f"Codex session {thread_id} already has a turn running (for example one started from the "
+                    "Codex TUI); waiting for it to finish before starting this one.",
+                    level="warning",
+                )
+                _wait_for_thread_idle(connection, thread_id, stop_controller)
+            if verbose:
+                err(f"Prompt:\n{prompt}\n", level="muted")
+            return _run_app_server_turn(
+                connection, codex, thread_id, prompt, turn_overrides, state, stop_controller
+            )
+
+    def _release_elsewhere(self, codex: CodexConfig, home: Path, thread_id: str) -> None:
+        """Unload a thread from another account's daemon before using it here; writer locks are per account."""
+        connection = codex_app_server.connect(home, binary=codex.binary, start=False)
+        if connection is None:
+            return
+        with connection:
+            if codex_app_server.thread_status(connection, thread_id) not in {"notLoaded", "active"}:
+                err(f"Releasing Codex session {thread_id} from the app-server for {home}.", level="muted")
+                codex_app_server.release_thread(connection, thread_id)
+        self._loaded_in.pop(thread_id, None)
 
     def _restored_account(self, codex: CodexConfig, state: SessionState) -> AccountResolution | None:
         """The account a resumed session last ran under, while it has capacity, so its cached context is kept."""
@@ -789,6 +1126,10 @@ class SubprocessCodexRunner:
             if state.selected_account_home != account.codex_home:
                 err(f"Using Codex account home: {account.codex_home}", level="muted")
                 state.selected_account_home = account.codex_home
+        self._home = account.codex_home if account is not None else codex_app_server.default_codex_home()
+        if codex.transport == "server" or self._server_fallback:
+            return self._run_server_turn(codex, work_dir, prompt, state, stop_controller, verbose, self._home)
+        _, resume_selector = codex_session_selector(codex, state)
 
         fd, temp_path = tempfile.mkstemp(prefix="codette_last_msg_", suffix=".txt")
         os.close(fd)
@@ -846,6 +1187,8 @@ class SubprocessCodexRunner:
         if return_code != 0:
             output_path.unlink(missing_ok=True)
             err_msg = summarize_failure_output(error_messages, error_tail)
+            if ACTIVE_WRITER_MESSAGE in err_msg and resume_selector and resume_selector != "--last":
+                raise _ActiveWriterError(f"codex exec failed ({return_code}): {err_msg}", resume_selector)
             if failure_kind in {"usage", "capacity"}:
                 if codex.sticky_session and streamed_thread_id:
                     state.session_id = streamed_thread_id
