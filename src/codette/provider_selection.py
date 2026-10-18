@@ -162,11 +162,10 @@ class ProviderSelector:
     ) -> str:
         """The provider with the most juice (preferring ``preferred`` on ties), waiting while neither has any."""
         while True:
-            if juice is None:
-                juice = self._juice_all(cfg)
-            best = max(BACKENDS, key=lambda provider: (juice[provider], provider == preferred))
-            summary = ", ".join(f"{_LABELS[provider]} {juice[provider]:.2f}" for provider in BACKENDS)
-            if juice[best] > 0:
+            current = juice if juice is not None else self._juice_all(cfg)
+            best = max(BACKENDS, key=lambda provider: (current[provider], provider == preferred))
+            summary = ", ".join(f"{_LABELS[provider]} {current[provider]:.2f}" for provider in BACKENDS)
+            if current[best] > 0:
                 err(f"Plan capacity: {summary}.", level="muted")
                 return best
             delay = random.uniform(self._wait, self._wait * 1.5)
