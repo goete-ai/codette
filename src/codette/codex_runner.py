@@ -489,6 +489,55 @@ RETRYABLE_TRANSIENT_ERROR_MESSAGES = [
 ]
 
 
+_FAILURE_SUMMARY_MAX_MESSAGES = 5
+_FAILURE_SUMMARY_MAX_LINE_CHARS = 500
+_FAILURE_SUMMARY_MAX_CHARS = 2000
+
+
+def summarize_failure_output(error_messages: list[str], output_tail: str) -> str:
+    """Short failure description: the last few error messages, else the last few output lines."""
+    messages: list[str] = []
+    for message in error_messages:
+        message = " ".join(message.split())
+        if message and (not messages or messages[-1] != message):
+            messages.append(message)
+    if not messages:
+        messages = [line.strip() for line in output_tail.splitlines() if line.strip()]
+    lines = [
+        m if len(m) <= _FAILURE_SUMMARY_MAX_LINE_CHARS else m[:_FAILURE_SUMMARY_MAX_LINE_CHARS] + "..."
+        for m in messages[-_FAILURE_SUMMARY_MAX_MESSAGES:]
+    ]
+    summary = "\n".join(lines)
+    if len(summary) > _FAILURE_SUMMARY_MAX_CHARS:
+        summary = "..." + summary[-_FAILURE_SUMMARY_MAX_CHARS:]
+    return summary or "unknown error"
+
+
+def save_failure_output(prefix: str, output: str) -> str:
+    """Write the raw output of a failed invocation to a temp file; returns a note naming it."""
+    if not output.strip():
+        return ""
+    try:
+        fd, path = tempfile.mkstemp(prefix=prefix, suffix=".log")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(output)
+    except OSError:
+        return ""
+    return f"\nFull output: {path}"
+
+
+def _codex_error_message(line: str) -> str | None:
+    try:
+        event = json.loads(line)
+    except json.JSONDecodeError:
+        return line.strip()[6:].strip() or None if line.strip().lower().startswith("error:") else None
+    if not isinstance(event, dict) or event.get("type") not in {"error", "turn.failed"}:
+        return None
+    error = event.get("error", event)
+    message = error.get("message") if isinstance(error, dict) else error
+    return str(message).strip() or None if message else None
+
+
 def _codex_failure_kind(line: str) -> str | None:
     try:
         event = json.loads(line)
@@ -681,6 +730,7 @@ class SubprocessCodexRunner:
 
         stream_messages = codex.output_mode == "text"
         error_tail = ""
+        error_messages: list[str] = []
         failure_kind: str | None = None
         streamed_thread_id: str | None = None
         last_agent_message: str | None = None
@@ -706,6 +756,9 @@ class SubprocessCodexRunner:
                     failure = _codex_failure_kind(line)
                     if failure is not None:
                         failure_kind = failure
+                        error_message = _codex_error_message(line)
+                        if error_message:
+                            error_messages = (error_messages + [error_message])[-20:]
                     elif not progressed:
                         progressed = _is_work_item_event(line)
                     thread_id, agent_message = parse_codex_json_event(line)
@@ -720,7 +773,7 @@ class SubprocessCodexRunner:
 
         if return_code != 0:
             output_path.unlink(missing_ok=True)
-            err_msg = error_tail.strip() or "unknown error"
+            err_msg = summarize_failure_output(error_messages, error_tail)
             if failure_kind in {"usage", "capacity"}:
                 if codex.sticky_session and streamed_thread_id:
                     state.session_id = streamed_thread_id
@@ -729,7 +782,8 @@ class SubprocessCodexRunner:
                 if failure_kind == "usage":
                     raise _UsageLimitError(message)
                 raise _ModelCapacityError(message, progressed=progressed)
-            raise CodetteError(f"codex exec failed ({return_code}): {err_msg}")
+            full_output = save_failure_output("codette_codex_failure_", error_tail)
+            raise CodetteError(f"codex exec failed ({return_code}): {err_msg}{full_output}")
 
         if codex.sticky_session:
             if streamed_thread_id:

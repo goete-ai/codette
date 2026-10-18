@@ -132,6 +132,10 @@ These retries keep the selected account; capacity errors do not count toward the
 Backoff resets after a successful turn, and after a failed attempt that did work (ran a command or
 produced a message) before failing, since its error starts a new outage. Other Codex errors still stop
 the run.
+When a Codex or Claude invocation fails, the error shows only its last few error messages (or output
+lines), truncated, rather than the raw event stream. For errors that stop the run, the full raw output
+is saved to a temp file named in the error (`Full output: ...codette_codex_failure_*.log` or
+`codette_claude_failure_*.log`).
 Codette sets the returned directory as `CODEX_HOME` only for that Codex subprocess. Set
 `CODETTE_ACCOUNT_COMMAND` to override the helper path. Account selection flags are mutually exclusive.
 

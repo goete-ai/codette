@@ -31,6 +31,8 @@ from .codex_runner import (
     codex_command_mode,
     emit_streamed_agent_message,
     finish_agent_message,
+    save_failure_output,
+    summarize_failure_output,
 )
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import AgentConfig, AppConfig, ClaudeConfig
@@ -420,6 +422,7 @@ class SubprocessClaudeRunner:
 
         stream_messages = claude.output_mode == "text"
         output_tail = ""
+        raw_tail = ""
         session_id: str | None = None
         last_agent_message: str | None = None
         result: dict | None = None
@@ -446,6 +449,7 @@ class SubprocessClaudeRunner:
             except BrokenPipeError:
                 pass
             for line in proc.stdout:
+                raw_tail = (raw_tail + line)[-262_144:]
                 event = parse_claude_json_event(line)
                 if event is None:
                     output_tail = (output_tail + line)[-262_144:]
@@ -492,7 +496,7 @@ class SubprocessClaudeRunner:
             )
         if return_code != 0 or result is None or result.get("is_error"):
             detail = str(result.get("result", "")).strip() if result is not None else ""
-            detail = detail or (last_agent_message or "") or output_tail.strip() or "unknown error"
+            detail = summarize_failure_output([detail or last_agent_message or ""], output_tail)
             message = f"claude -p failed ({return_code}): {detail}"
             api_status = result.get("api_error_status") if result is not None else None
             kind = claude_failure_kind(error_code, api_status, detail)
@@ -507,7 +511,7 @@ class SubprocessClaudeRunner:
                     retryable=error_code != "billing_error" or resets_at is not None,
                     session_limited=rejected_type == "five_hour" or "session limit" in detail.lower(),
                 )
-            raise CodetteError(message)
+            raise CodetteError(message + save_failure_output("codette_claude_failure_", raw_tail))
 
         final = str(result.get("result") or "").strip() or (last_agent_message or "")
         if not final:
