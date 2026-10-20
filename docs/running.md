@@ -105,8 +105,8 @@ Enable tracker backup parsing/reconciliation:
 - Set `codex.output_mode = "json"` to suppress live assistant messages while retaining machine-parsed execution.
 - Inline file-diff observation is currently disabled.
 - Press `Ctrl-C` once to stop after the current turn completes (or before the next turn starts if idle between turns); press `Ctrl-C` again to stop immediately.
-  On stop, Codette prints a command that resumes the session interactively under the account it ran
-  under, so you can talk to the agent and then rerun Codette to continue (see
+  On any exit, Codette prints the session id and a command that resumes the session interactively with
+  the same account and settings, so you can talk to the agent and then rerun Codette to continue (see
   [Stopping and resuming](agents-and-accounts.md#stopping-and-resuming)).
 - For unattended operation, configure `codex.extra_args` or `codex.dangerously_bypass_approvals_and_sandbox` in `codette.toml`.
 - Set `codex.model_reasoning_effort` in config to control reasoning effort by default.

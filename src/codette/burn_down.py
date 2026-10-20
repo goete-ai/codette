@@ -10,7 +10,7 @@ import signal
 from pathlib import Path
 
 from .checkpoint import CheckpointStore
-from .claude_runner import SubprocessClaudeRunner, make_runner
+from .claude_runner import SubprocessClaudeRunner, make_runner, report_session
 from .cli import apply_cli_overrides, parse_args
 from .codex_runner import (
     SessionState,
@@ -207,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         err("Interrupted immediately.")
         return 130
+    finally:
+        report_session(cfg, state, work_dir)
 
 def _run_dry_run_audit(work_dir: Path, *, max_tasks: int) -> int:
     out("Dry-run mode: no codex turns will be executed and no files will be modified.", level="muted")

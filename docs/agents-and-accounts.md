@@ -185,11 +185,16 @@ Codette sets the returned directory as `CODEX_HOME` only for that Codex subproce
 
 With `--best-account` or `--best-provider`, the "best" account for a run in progress is the one it is
 already using: switching forfeits the cached context, so a stopped run resumes where it was rather than
-choosing again. The checkpoint records the account that the session last ran under. When you stop
-Codette, it prints a command that resumes the session interactively under that account, for example:
+choosing again. The checkpoint records the account that the session last ran under.
+
+Whenever Codette exits (finished, stopped, interrupted or failed), it prints the agent session's id and
+a command that resumes it interactively, with the settings of its latest turn (after any queuetie
+model override): model, effort, permission or sandbox flags, and `extra_args` other than options only
+`claude -p` or `codex exec` accept. With an account option it runs under the session's account:
 
 ```text
-To continue this session yourself: cd /path/to/work && claude-account run work -- --resume 5f0c...
+Claude session: 5f0c...
+To resume it interactively: cd /path/to/work && claude-account run work -- --resume 5f0c... --model claude-opus-5-5 --dangerously-skip-permissions
 ```
 
 Use it to talk to the agent, exit, and rerun Codette with the same flags. It picks up the same session

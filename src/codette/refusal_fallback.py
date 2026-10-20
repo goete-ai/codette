@@ -29,6 +29,7 @@ def run_turn(
     verbose: bool,
 ) -> str:
     """Run one turn on ``agent``; if Claude refuses it, fall back as configured for this turn only."""
+    state.agent_config = agent
     turn_prompt = HANDOFF_NOTE + prompt if state.handoff_pending else prompt
     try:
         response = runner.run(agent, work_dir, turn_prompt, state, stop_controller, verbose)
@@ -89,11 +90,12 @@ def _run_on_codex(
     # Use the best account with subscription capacity, never spending credits, and report exhaustion
     # instead of waiting for it.
     codex = replace(cfg.codex, account_name=None, best_account=True, best_provider=True)
-    saved = (state.backend, state.session_id, state.consumed_initial_resume, state.selected_account_home)
+    saved = (state.backend, state.session_id, state.consumed_initial_resume, state.selected_account_home, state.account)
     state.backend = "codex"
     state.session_id = state.other_sessions.get("codex")
     state.consumed_initial_resume = True
     state.selected_account_home = None
+    state.account = None
     try:
         while True:
             err(f"Running this turn on Codex ({codex.model or 'its default model'}).", level="warning")
@@ -106,7 +108,9 @@ def _run_on_codex(
                     return None
     finally:
         state.other_sessions["codex"] = state.session_id
-        state.backend, state.session_id, state.consumed_initial_resume, state.selected_account_home = saved
+        state.backend, state.session_id, state.consumed_initial_resume, state.selected_account_home, state.account = (
+            saved
+        )
 
 
 def _models_after(ladder: list[str], refused: str | None) -> list[str]:

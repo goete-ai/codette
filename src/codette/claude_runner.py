@@ -38,7 +38,7 @@ from .codex_runner import (
 )
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import AgentConfig, AppConfig, ClaudeConfig
-from .ui import err
+from .ui import err, out
 
 # Values of the `error` field Claude Code sets on a failed assistant message.
 _CLAUDE_CAPACITY_ERRORS = {"overloaded", "server_error"}
@@ -552,23 +552,100 @@ def agent_command_mode(cfg: AppConfig, state: SessionState) -> str:
     return codex_command_mode(agent, state)
 
 
+# Options of `claude -p` and `codex exec` that their interactive commands reject, with how many values
+# each takes; resume commands leave them out of the configured extra_args.
+_CLAUDE_PRINT_ONLY_OPTIONS = {
+    "-p": 0,
+    "--print": 0,
+    "--output-format": 1,
+    "--input-format": 1,
+    "--include-partial-messages": 0,
+    "--replay-user-messages": 0,
+    "--max-turns": 1,
+    "--max-budget-usd": 1,
+    "--fallback-model": 1,
+    "--no-session-persistence": 0,
+}
+_CODEX_EXEC_ONLY_OPTIONS = {
+    "--json": 0,
+    "--output-schema": 1,
+    "-o": 1,
+    "--output-last-message": 1,
+    "--skip-git-repo-check": 0,
+    "--ephemeral": 0,
+    "--color": 1,
+}
+
+
+def _without_options(args: list[str], options: dict[str, int]) -> list[str]:
+    kept: list[str] = []
+    skip = 0
+    for arg in args:
+        if skip:
+            skip -= 1
+            continue
+        name, has_value, _ = arg.partition("=")
+        if name in options:
+            skip = 0 if has_value else options[name]
+            continue
+        kept.append(arg)
+    return kept
+
+
+def interactive_resume_args(agent: AgentConfig, state: SessionState, session_id: str) -> list[str]:
+    """Arguments that resume ``session_id`` interactively with the settings Codette's turns used."""
+    if isinstance(agent, ClaudeConfig):
+        args = ["--resume", session_id]
+        model = agent.model or state.claude_model_pin
+        if model:
+            args.extend(["--model", model])
+        if agent.effort:
+            args.extend(["--effort", agent.effort])
+        if agent.permission_mode:
+            args.extend(["--permission-mode", agent.permission_mode])
+        if agent.dangerously_skip_permissions:
+            args.append("--dangerously-skip-permissions")
+        return [*args, *_without_options(agent.extra_args, _CLAUDE_PRINT_ONLY_OPTIONS)]
+    args = ["resume"]
+    if agent.model:
+        args.extend(["--model", agent.model])
+    if agent.model_reasoning_effort:
+        args.extend(["-c", f'model_reasoning_effort="{agent.model_reasoning_effort}"'])
+    if agent.dangerously_bypass_approvals_and_sandbox:
+        args.append("--dangerously-bypass-approvals-and-sandbox")
+    return [*args, *_without_options(agent.extra_args, _CODEX_EXEC_ONLY_OPTIONS), session_id]
+
+
 def agent_resume_command(cfg: AppConfig, state: SessionState, work_dir: Path) -> str | None:
-    """A shell command that resumes the current session interactively, under the account it ran under."""
+    """A shell command that resumes the current session interactively, under the account it ran under and
+    with the settings of its latest turn."""
     if cfg.codex.mock_responses_file is not None or not state.session_id:
         return None
-    agent = cfg.agent
-    if state.backend == "claude":
-        binary, binary_env, helper = cfg.claude.binary, "CLAUDE_BIN", claude_account_command()
-        args = ["--resume", state.session_id]
+    agent: AgentConfig = cfg.claude if state.backend == "claude" else cfg.codex
+    if isinstance(state.agent_config, type(agent)):
+        agent = state.agent_config
+    if isinstance(agent, ClaudeConfig):
+        binary_env, helper = "CLAUDE_BIN", claude_account_command()
     else:
-        binary, binary_env, helper = cfg.codex.binary, "CODEX_BIN", codex_account_command()
-        args = ["resume", state.session_id]
+        binary_env, helper = "CODEX_BIN", codex_account_command()
+    args = interactive_resume_args(agent, state, state.session_id)
     if state.account is not None and (agent.best_account or agent.account_name is not None):
-        prefix = [] if binary == state.backend else [f"{binary_env}={binary}"]
+        prefix = [] if agent.binary == state.backend else [f"{binary_env}={agent.binary}"]
         cmd = [*prefix, str(helper), "run", state.account, "--", *args]
     else:
-        cmd = [binary, *args]
-    return f"cd {shlex.quote(str(work_dir))} && {' '.join(shlex.quote(part) for part in cmd)}"
+        cmd = [agent.binary, *args]
+    return f"cd {shlex.quote(str(work_dir))} && {shlex.join(cmd)}"
+
+
+def report_session(cfg: AppConfig, state: SessionState, work_dir: Path) -> None:
+    """Print the agent session and how to resume it interactively, for when Codette exits."""
+    if cfg.codex.mock_responses_file is not None or not state.session_id:
+        return
+    label = "Claude" if state.backend == "claude" else "Codex"
+    out(f"{label} session: {state.session_id}", level="info")
+    resume = agent_resume_command(cfg, state, work_dir)
+    if resume is not None:
+        out(f"To resume it interactively: {resume}", level="info")
 
 
 class ProviderRunner:

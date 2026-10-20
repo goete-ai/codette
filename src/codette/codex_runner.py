@@ -75,6 +75,8 @@ class SessionState:
     # Claude model to request when the config names none, so a turn retried on a fallback model does not
     # leave the session on it.
     claude_model_pin: str | None = None
+    # Config of the backend's latest turn (after any per-task override), for the interactive resume command.
+    agent_config: AgentConfig | None = None
 
 
 class CodexRunner(Protocol):
