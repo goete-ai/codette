@@ -29,6 +29,12 @@ CODEX_PLAN_MULTIPLIERS = {
 CODEX_PRO_20X_UNTIL = date(2026, 10, 29)
 CODEX_PRO_LATER_MULTIPLIER = 10.0
 
+# Capacity left at the weekly reset is lost, so an account's juice is its capacity per week until that
+# reset: a full week counts as is, 12 hours fourteen times over. Resets under an hour away count as an
+# hour, and an unknown reset as a week.
+_WEEK_SECONDS = 7 * 24 * 3600.0
+_MIN_RESET_SECONDS = 3600.0
+
 # Waits while no provider has capacity: back off from a minute to an hour, or until a known reset.
 _WAIT_INITIAL_SECONDS = 60.0
 _WAIT_MAX_SECONDS = 60.0 * 60.0
@@ -55,7 +61,7 @@ class ProviderSelector:
     """Chooses between Codex and Claude by remaining plan capacity ("juice").
 
     A provider's juice is the sum, over its usable accounts, of the weekly remaining fraction times the
-    plan's multiplier. Codex accounts usable only through spending credits count for nothing. The selector
+    plan's multiplier, scaled by how soon the weekly window resets (see ``_WEEK_SECONDS``). Codex accounts usable only through spending credits count for nothing. The selector
     starts on the provider with the most juice and chooses again, by juice alone, whenever an account runs
     out. When Claude runs out because of a session (5-hour) limit, the next exhausted Codex account switches
     back to Claude.
@@ -65,11 +71,13 @@ class ProviderSelector:
         self,
         statuses: Callable[[str, str, str | None], list[dict[str, Any]]] = account_statuses,
         today: Callable[[], date] = date.today,
+        now: Callable[[], float] = time.time,
     ) -> None:
         self.backend: str | None = None
         self.return_to_claude = False
         self._statuses = statuses
         self._today = today
+        self._now = now
         self._sessions: dict[str, str | None] = {}
         self._handoff = False
         self._wait = _WAIT_INITIAL_SECONDS
@@ -146,7 +154,13 @@ class ProviderSelector:
                 self._unknown_plans.add((provider, plan))
                 err(f"Unknown {_LABELS[provider]} plan {plan!r}; counting it like a $20 plan.", level="warning")
             multiplier = 1.0
-        return max(0.0, min(float(remaining), 100.0)) / 100.0 * multiplier
+        capacity = max(0.0, min(float(remaining), 100.0)) / 100.0 * multiplier
+        return capacity * _WEEK_SECONDS / self._seconds_until_reset(account.get("weekly_resets_at"))
+
+    def _seconds_until_reset(self, resets_at: Any) -> float:
+        if isinstance(resets_at, bool) or not isinstance(resets_at, (int, float)):
+            return _WEEK_SECONDS
+        return max(_MIN_RESET_SECONDS, float(resets_at) - self._now())
 
     def _juice_all(self, cfg: AppConfig) -> dict[str, float]:
         return {provider: self.juice(cfg, provider) for provider in BACKENDS}

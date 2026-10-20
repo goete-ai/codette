@@ -33,8 +33,15 @@ from codette.queuetie import task_config
 from codette.task_engine import LoopState, run_loop
 
 
-def account(plan, weekly, usable=True, selection="subscription"):
-    return {"plan": plan, "weekly_remaining_percent": weekly, "usable": usable, "selection": selection}
+NOW = 1_800_000_000.0
+HOUR = 3600.0
+
+
+def account(plan, weekly, usable=True, selection="subscription", resets_in_hours=None):
+    record = {"plan": plan, "weekly_remaining_percent": weekly, "usable": usable, "selection": selection}
+    if resets_in_hours is not None:
+        record["weekly_resets_at"] = int(NOW + resets_in_hours * HOUR)
+    return record
 
 
 class Accounts:
@@ -52,7 +59,7 @@ class Accounts:
 
 def selector(today=date(2026, 10, 9), **scripts):
     accounts = Accounts(**scripts)
-    return ProviderSelector(statuses=accounts, today=lambda: today), accounts
+    return ProviderSelector(statuses=accounts, today=lambda: today, now=lambda: NOW), accounts
 
 
 def best_provider_config(**config):
@@ -104,6 +111,24 @@ class PlanTests(unittest.TestCase):
             chooser.juice(cfg, "claude")
         self.assertEqual(stderr.getvalue().count("Unknown Claude plan 'mystery'"), 1)
         self.assertEqual(accounts.calls[:2], [("codex", "codex", None), ("claude", "/bin/claude", "claude-fable-5-1")])
+
+    def test_juice_scales_capacity_by_time_until_weekly_reset(self) -> None:
+        chooser, _ = selector(
+            codex=[[account("pro", 99, resets_in_hours=12)]],
+            claude=[[account("max_20x", 100, resets_in_hours=7 * 24)]],
+        )
+        cfg = make_config()
+        # 99% that resets in 12 hours must be used fourteen times as fast as a full week's worth.
+        self.assertAlmostEqual(chooser.juice(cfg, "codex"), 0.99 * 20 * 14)
+        self.assertAlmostEqual(chooser.juice(cfg, "claude"), 20.0)
+        state = SessionState(backend="claude")
+        with quiet():
+            chooser.prepare(cfg, state, StopController())
+        self.assertEqual(state.backend, "codex")
+        for resets_in_hours, expected in ((0.05, 168.0), (-2, 168.0), (84, 2.0)):
+            with self.subTest(resets_in_hours=resets_in_hours):
+                chooser, _ = selector(codex=[[account("plus", 100, resets_in_hours=resets_in_hours)]])
+                self.assertAlmostEqual(chooser.juice(cfg, "codex"), expected)
 
     def test_codex_pro_counts_half_after_october_29(self) -> None:
         chooser, _ = selector(today=date(2026, 10, 30), codex=[[account("pro", 50)]])

@@ -220,6 +220,13 @@ accounts, of the weekly remaining percentage times the plan's multiplier, in uni
 | Claude Max 20x ($200) | 20 |
 | Codex Pro Max ($500) | 25 |
 
+Capacity still left when an account's weekly window resets is lost, so each account's capacity is
+then scaled by a week over the time until that reset: an account that resets in 12 hours counts 14
+times over, and one that resets in a week counts as is. So 99% of a Codex Pro plan that resets in 12
+hours beats a full Claude Max 20x plan that resets in a week. Resets less than an hour away count as an
+hour, and accounts whose helper reports no reset time (`weekly_resets_at` in `status --json`) count
+as resetting in a week. Within a provider, the account helpers' `best` ranks accounts the same way.
+
 Claude capacity is judged for the task's `claude.model`, so an account whose weekly window for that
 model is exhausted counts for nothing. Codex accounts usable only through spending credits count for
 nothing, and Codex account selection never falls back to credits in this mode. Unknown plans count as
