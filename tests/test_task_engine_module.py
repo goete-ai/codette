@@ -8,6 +8,7 @@ from pathlib import Path
 
 from test_support import make_config
 
+from codette.checkpoint import CheckpointStore
 from codette.codex_runner import SessionState
 from codette.common import BurnDownError
 from codette.common import StopController
@@ -128,6 +129,40 @@ class TaskEngineModuleTests(unittest.TestCase):
 
         self.assertEqual(rc, 0)
         self.assertIn("No remaining TODO tasks reported by Codex", out.getvalue())
+
+    def test_finished_run_keeps_its_session_in_the_checkpoint(self) -> None:
+        cfg = make_config()
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "TODO.md").write_text("# TODO\n")
+            (work_dir / "DONE.md").write_text("# Done\n")
+            store = CheckpointStore(work_dir / "checkpoint.json")
+            state = SessionState(session_id="s1", consumed_initial_resume=True, backend="claude", account="work")
+            loop_state = LoopState(completed_tasks=3, total_turns=40)
+            with redirect_stdout(io.StringIO()):
+                rc = run_loop(
+                    cfg,
+                    work_dir,
+                    state,
+                    StopController(),
+                    SequenceRunner(["no_task"]),
+                    max_tasks=0,
+                    verbose=False,
+                    loop_state=loop_state,
+                    checkpoint_store=store,
+                    commit_scope_guardrail=False,
+                )
+            self.assertEqual(rc, 0)
+            saved = store.load()
+            assert saved is not None
+            self.assertEqual(
+                (saved.session_id, saved.consumed_initial_resume, saved.backend, saved.account),
+                ("s1", True, "claude", "work"),
+            )
+            self.assertEqual(
+                (saved.phase, saved.current_task_id, saved.completed_tasks, saved.total_turns),
+                ("derive_task_id", None, 0, 0),
+            )
 
     def test_run_loop_falls_back_to_local_task_when_codex_reports_no_task(self) -> None:
         cfg = make_config()

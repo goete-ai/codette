@@ -130,7 +130,7 @@ Enable tracker backup parsing/reconciliation:
 - To enable periodic WIP commits, set `behavior.wip_commit_every_n_turns > 0` and customize `prompts.wip_commit`.
 - To enable Codex-detected TODO series hooks, set `series.enabled = true` and customize `prompts.series_boundary`, `prompts.series_complete`, `prompts.series_is_done`, and `prompts.series_keep_going`.
 - If a TODO item includes freeform no-test guidance (for example "no tests", "skip tests", "do not run tests"), Codette asks `prompts.requires_tests` and branches to `prompts.initial` or `prompts.initial_no_tests`.
-- Checkpointing is enabled by default and stores progress in `<work-dir>/.codette_checkpoint.json` unless overridden.
+- Checkpointing is enabled by default and stores progress in `<work-dir>/.codette_checkpoint.json` unless overridden. A finished run keeps the checkpoint, reset to task selection with the run's counts cleared, so the next run continues the same agent session (and account) instead of starting a new one. Delete the file or pass `--no-checkpoint` to start fresh.
 - Event logging is enabled by default and writes JSONL to `<work-dir>/.codette_events.jsonl` unless overridden.
 - Event schema includes: prompt type, task id, codex command mode, response classification, elapsed time, and exit status for each turn.
 - `--tracker-backup` enables local TODO/DONE parser safeguards (explicit task-id matching and duplicate detection).

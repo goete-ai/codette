@@ -526,8 +526,6 @@ def run_loop(
 
                 if task_id is None:
                     out("No remaining TODO tasks reported by Codex; stopping.", level="muted")
-                    if checkpoint_store is not None:
-                        checkpoint_store.clear()
                     break
 
                 current.current_task_id = task_id
@@ -879,7 +877,7 @@ def run_loop(
             current.work_turn_count = 1
             _save_checkpoint(checkpoint_store, current, state)
 
-    if checkpoint_store is not None:
-        checkpoint_store.clear()
+    # Keep the session and account for the next run, which starts a new run's counts from task selection.
+    _save_checkpoint(checkpoint_store, LoopState(), state)
     out(f"Codette run finished. Tasks completed: {current.completed_tasks}", level="success")
     return 0

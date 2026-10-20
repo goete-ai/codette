@@ -69,6 +69,16 @@ def _init_git_repo(root: Path) -> None:
 
 
 @unittest.skipUnless(_has_git(), "git is required for temp-repo integration tests")
+
+def assert_between_runs(test, checkpoint_path):
+    """A finished run leaves a checkpoint that starts the next run at task selection, keeping the session."""
+    ckpt = json.loads(checkpoint_path.read_text())
+    test.assertEqual(
+        (ckpt["phase"], ckpt["current_task_id"], ckpt["work_turn_count"], ckpt["completed_tasks"], ckpt["total_turns"]),
+        ("derive_task_id", None, 1, 0, 0),
+    )
+    return ckpt
+
 class TempRepoIntegrationFlowTests(unittest.TestCase):
     def test_end_to_end_with_tracker_backup_in_temp_git_repo(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -112,7 +122,7 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
 
             self.assertEqual(rc, 0)
             self.assertIn("Completed task: TASK-1", stdout.getvalue())
-            self.assertFalse(checkpoint_path.exists())
+            assert_between_runs(self, checkpoint_path)
 
             prompts = [json.loads(line)["prompt"] for line in log_path.read_text().splitlines() if line.strip()]
             self.assertEqual(
@@ -179,7 +189,7 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
             self.assertIn("Completed task: TASK-1", stdout.getvalue())
             self.assertIn("No remaining TODO tasks reported by Codex; stopping.", stdout.getvalue())
             self.assertIn("Tasks completed: 1", stdout.getvalue())
-            self.assertFalse(checkpoint_path.exists())
+            assert_between_runs(self, checkpoint_path)
 
             prompts = [json.loads(line)["prompt"] for line in log_path.read_text().splitlines() if line.strip()]
             self.assertEqual(
@@ -319,7 +329,7 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
                 )
 
             self.assertEqual(second_rc, 0)
-            self.assertFalse(checkpoint_path.exists())
+            assert_between_runs(self, checkpoint_path)
             self.assertIn("Completed task: TASK-1", second_stdout.getvalue())
             self.assertNotIn("TASK-1", (work_dir / "TODO.md").read_text())
             self.assertIn("TASK-1", (work_dir / "DONE.md").read_text())

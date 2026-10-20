@@ -12,6 +12,16 @@ from codette.burn_down import BurnDownError, main
 from codette.checkpoint import CheckpointStore, PersistedRunState
 
 
+
+def assert_between_runs(test, checkpoint_path):
+    """A finished run leaves a checkpoint that starts the next run at task selection, keeping the session."""
+    ckpt = json.loads(checkpoint_path.read_text())
+    test.assertEqual(
+        (ckpt["phase"], ckpt["current_task_id"], ckpt["work_turn_count"], ckpt["completed_tasks"], ckpt["total_turns"]),
+        ("derive_task_id", None, 1, 0, 0),
+    )
+    return ckpt
+
 class CheckpointResumeTests(unittest.TestCase):
     def test_checkpoint_store_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -122,7 +132,7 @@ class CheckpointResumeTests(unittest.TestCase):
             with redirect_stdout(second_stdout):
                 second_rc = main(["--config", str(config_path), "--work-dir", str(work_dir)])
             self.assertEqual(second_rc, 0)
-            self.assertFalse(checkpoint_path.exists())
+            assert_between_runs(self, checkpoint_path)
 
             events = [json.loads(line) for line in log_path.read_text().splitlines() if line.strip()]
             prompts = [event["prompt"] for event in events]
