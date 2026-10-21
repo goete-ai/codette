@@ -168,6 +168,9 @@ account for that model for the rest of the run: it asks `best --exclude NAME` an
 another account, or, with `--best-provider`, chooses a provider again with that account's capacity
 not counted. Without `--best-account` the turn fails.
 `--account-name` does not automatically switch accounts.
+Accounts in `codex.exclude_accounts` or `claude.exclude_accounts` (or given with `--exclude-account`)
+are never selected: Codette passes them to `best --exclude`, does not reuse one from the checkpoint, and,
+with `--best-provider`, does not count their capacity.
 Transient errors matching the case-insensitive substrings in `RETRYABLE_TRANSIENT_ERROR_MESSAGES`
 in `src/codette/codex_runner.py` retry using the model-capacity policy. The list covers model capacity,
 server overload, and temporary service unavailability. Network failures matching `NETWORK_ERROR_MESSAGES`

@@ -32,6 +32,7 @@ from .codex_runner import (
     capacity_retry_delay,
     codex_command_mode,
     emit_streamed_agent_message,
+    excluded_accounts,
     finish_agent_message,
     save_failure_output,
     summarize_failure_output,
@@ -254,7 +255,9 @@ class SubprocessClaudeRunner:
             elif self._best_account is not None and claude.model and claude.model != self._best_account_model:
                 self._check_model_capacity(claude, self._best_account)
             if self._best_account is None:
-                self._best_account, diagnostics = best_claude_account(claude.binary, model=claude.model)
+                self._best_account, diagnostics = best_claude_account(
+                    claude.binary, model=claude.model, exclude=excluded_accounts(claude, state)
+                )
                 self._best_account_model = claude.model
                 for diagnostic in diagnostics:
                     err(f"Claude account helper: {diagnostic}", level="warning")
@@ -268,7 +271,7 @@ class SubprocessClaudeRunner:
     def _restored_account(self, claude: ClaudeConfig, state: SessionState) -> str | None:
         """The account a resumed session last ran under, while it has capacity, so its cached context is kept."""
         name = state.account
-        if name is None:
+        if name is None or name in excluded_accounts(claude, state):
             return None
         try:
             records = account_statuses("claude", claude.binary, claude.model, name=name)

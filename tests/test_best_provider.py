@@ -27,7 +27,7 @@ from codette.codex_runner import (
     _UsageLimitError,
 )
 from codette.common import CodetteError, StopController
-from codette.config import ClaudeConfig
+from codette.config import ClaudeConfig, load_config
 from codette.provider_selection import HANDOFF_NOTE, ProviderSelector, plan_multiplier
 from codette.queuetie import task_config
 from codette.task_engine import LoopState, run_loop
@@ -139,6 +139,9 @@ class PlanTests(unittest.TestCase):
         state = SessionState(unusable_accounts={("codex", "tenth", "gpt-6.1-sol"), ("codex", "sixth", "other")})
         self.assertAlmostEqual(chooser.juice(cfg, "codex", state), 1.0)
         self.assertAlmostEqual(chooser.juice(cfg, "codex"), 11.0)
+        cfg.codex.exclude_accounts = ["sixth"]
+        self.assertAlmostEqual(chooser.juice(cfg, "codex"), 10.0)
+        self.assertAlmostEqual(chooser.juice(cfg, "codex", state), 0.0)
 
     def test_codex_pro_counts_half_after_october_29(self) -> None:
         chooser, _ = selector(today=date(2026, 10, 30), codex=[[account("pro", 50)]])
@@ -506,10 +509,46 @@ class HelperTests(unittest.TestCase):
             return_value=subprocess.CompletedProcess([], 0, "work\n", ""),
         ) as run:
             best_claude_account("claude", account_command=Path("/tools/a"), model="claude-fable-5-1")
-        self.assertEqual(run.call_args.args[0], ["/tools/a", "best", "--model", "claude-fable-5-1"])
+            self.assertEqual(run.call_args.args[0], ["/tools/a", "best", "--model", "claude-fable-5-1"])
+            best_claude_account("claude", account_command=Path("/tools/a"), exclude=["x"])
+            self.assertEqual(run.call_args.args[0], ["/tools/a", "best", "--exclude", "x"])
 
 
 class ConfigTests(unittest.TestCase):
+    def test_exclude_account_flag(self) -> None:
+        cfg = make_config()
+        apply_cli_overrides(
+            cfg, parse_args(["--best-account", "--exclude-account", "sixth", "--exclude-account", "claude:second"])
+        )
+        self.assertEqual((cfg.codex.exclude_accounts, cfg.claude.exclude_accounts), (["sixth"], ["second"]))
+        cfg = make_config(backend="claude")
+        apply_cli_overrides(cfg, parse_args(["--exclude-account", "second", "--exclude-account", "codex:tenth"]))
+        self.assertEqual((cfg.codex.exclude_accounts, cfg.claude.exclude_accounts), (["tenth"], ["second"]))
+        for argv, message in (
+            (["--best-provider", "--exclude-account", "sixth"], "name the provider"),
+            (["--exclude-account", "gemini:x"], "expected NAME"),
+            (["--exclude-account", "codex:"], "expected NAME"),
+            (["--account-name", "sixth", "--exclude-account", "sixth"], "both named"),
+        ):
+            with self.subTest(argv=argv), self.assertRaises(CodetteError) as caught:
+                apply_cli_overrides(make_config(), parse_args(argv))
+            self.assertIn(message, str(caught.exception))
+
+    def test_exclude_accounts_config(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "codette.toml"
+            prompts = "".join(
+                f'{name} = "x"\n'
+                for name in ("derive_task_id", "initial", "is_done", "keep_going", "move_to_done", "commit")
+            )
+            path.write_text(f'[codex]\nexclude_accounts = ["sixth"]\n[claude]\nexclude_accounts = [" a "]\n[prompts]\n{prompts}')
+            cfg = load_config(path)
+            self.assertEqual((cfg.codex.exclude_accounts, cfg.claude.exclude_accounts), (["sixth"], ["a"]))
+            path.write_text(f'[codex]\nexclude_accounts = "sixth"\n[prompts]\n{prompts}')
+            with self.assertRaises(CodetteError) as caught:
+                load_config(path)
+            self.assertIn("codex.exclude_accounts must be a list", str(caught.exception))
+
     def test_cli_flag_enables_best_accounts_on_both_backends(self) -> None:
         cfg = make_config(backend="claude")
         apply_cli_overrides(cfg, parse_args(["--best-provider", "--fast"]))

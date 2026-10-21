@@ -82,9 +82,14 @@ class SessionState:
     unusable_accounts: set[tuple[str, str, str | None]] = field(default_factory=set)
 
 
-def unusable_accounts(state: SessionState, provider: str, model: str | None) -> list[str]:
-    """Accounts of ``provider`` found unable to use ``model`` this run, sorted."""
-    return sorted(name for p, name, m in state.unusable_accounts if p == provider and m == model)
+def excluded_accounts(agent: AgentConfig, state: SessionState | None) -> list[str]:
+    """Accounts rotation must not select: those excluded by config, and those found unable to use the
+    agent's model this run. Sorted."""
+    provider = "codex" if isinstance(agent, CodexConfig) else "claude"
+    names = set(agent.exclude_accounts)
+    if state is not None:
+        names.update(name for p, name, model in state.unusable_accounts if p == provider and model == agent.model)
+    return sorted(names)
 
 
 class CodexRunner(Protocol):
@@ -1105,7 +1110,7 @@ class SubprocessCodexRunner:
     def _restored_account(self, codex: CodexConfig, state: SessionState) -> AccountResolution | None:
         """The account a resumed session last ran under, while it has capacity, so its cached context is kept."""
         name = state.account
-        if name is None or name in unusable_accounts(state, "codex", codex.model):
+        if name is None or name in excluded_accounts(codex, state):
             return None
         try:
             records = account_statuses("codex", codex.binary, name=name)
@@ -1158,7 +1163,7 @@ class SubprocessCodexRunner:
                 home_cache=self._account_home_cache,
                 # Spending credits are not plan capacity; switch providers instead of using them.
                 no_credits=codex.best_provider,
-                exclude=unusable_accounts(state, "codex", codex.model),
+                exclude=excluded_accounts(codex, state),
             )
             if codex.best_account and account is not None:
                 self._best_account = replace(account, diagnostics=())

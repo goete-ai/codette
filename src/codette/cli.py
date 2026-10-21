@@ -59,6 +59,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--exclude-account",
+        action="append",
+        default=[],
+        metavar="[PROVIDER:]NAME",
+        help=(
+            "Never select this managed account with --best-account or --best-provider (repeatable). "
+            "Prefix codex: or claude: to name the provider; without one it is the --backend provider"
+        ),
+    )
+    parser.add_argument(
         "--reasoning-effort",
         default=None,
         help=(
@@ -198,6 +208,22 @@ def apply_cli_overrides(cfg: AppConfig, args: argparse.Namespace) -> None:
             agent.account_name = None
             agent.best_account = True
             agent.best_provider = True
+    for value in args.exclude_account:
+        provider, separator, name = value.strip().rpartition(":")
+        if not separator:
+            if args.best_provider:
+                raise CodetteError(
+                    f"--exclude-account {value}: name the provider (codex:NAME or claude:NAME) with --best-provider"
+                )
+            provider = cfg.backend
+        if provider not in BACKENDS or not name.strip():
+            raise CodetteError(f"--exclude-account {value}: expected NAME, codex:NAME or claude:NAME")
+        agent = cfg.claude if provider == "claude" else cfg.codex
+        if name.strip() not in agent.exclude_accounts:
+            agent.exclude_accounts.append(name.strip())
+    for agent in (cfg.codex, cfg.claude):
+        if agent.account_name is not None and agent.account_name in agent.exclude_accounts:
+            raise CodetteError(f"Account {agent.account_name} is both named with --account-name and excluded")
     if args.reasoning_effort:
         if cfg.backend == "claude":
             cfg.claude.effort = args.reasoning_effort.strip()

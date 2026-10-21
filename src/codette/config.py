@@ -37,6 +37,8 @@ class CodexConfig:
     best_provider: bool = False
     # "exec" runs `codex exec` per turn; "server" runs turns through the account's app-server daemon.
     transport: str = "exec"
+    # Managed accounts --best-account and --best-provider never select.
+    exclude_accounts: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -62,6 +64,8 @@ class ClaudeConfig:
     # then on each of these models after the refused one, in order. The next turn returns to the task's model.
     refusal_fallback: list[str] = field(default_factory=list)
     refusal_fallback_codex: bool = True
+    # Managed accounts --best-account and --best-provider never select.
+    exclude_accounts: list[str] = field(default_factory=list)
 
 
 BACKENDS = ("codex", "claude")
@@ -205,6 +209,12 @@ def _resolve_optional_path(config_dir: Path, value: Any) -> Path | None:
     return candidate
 
 
+def _account_names(value: Any, key: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(name, str) and name.strip() for name in value):
+        raise CodetteError(f"{key} must be a list of account names")
+    return [name.strip() for name in value]
+
+
 def _load_claude_config(claude_raw: Any) -> ClaudeConfig:
     if not isinstance(claude_raw, dict):
         raise CodetteError("claude must be a TOML table")
@@ -228,6 +238,7 @@ def _load_claude_config(claude_raw: Any) -> ClaudeConfig:
         usage_limit_retry=bool(claude_raw.get("usage_limit_retry", True)),
         refusal_fallback=claude_raw.get("refusal_fallback", []),
         refusal_fallback_codex=claude_raw.get("refusal_fallback_codex", True),
+        exclude_accounts=_account_names(claude_raw.get("exclude_accounts", []), "claude.exclude_accounts"),
     )
     if not isinstance(claude.refusal_fallback, list) or not all(
         isinstance(model, str) and model.strip() for model in claude.refusal_fallback
@@ -315,6 +326,7 @@ def load_config(path: Path) -> AppConfig:
         sticky_session=bool(codex_raw.get("sticky_session", False)),
         output_mode=str(codex_raw.get("output_mode", "json")).strip().lower(),
         transport=str(codex_raw.get("transport", "exec")).strip().lower(),
+        exclude_accounts=_account_names(codex_raw.get("exclude_accounts", []), "codex.exclude_accounts"),
     )
     if codex.output_mode not in {"json", "text"}:
         raise CodetteError("codex.output_mode must be 'json' or 'text'")

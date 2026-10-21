@@ -171,7 +171,7 @@ def resolve_codex_account(
 
 
 def best_claude_account(
-    claude_binary: str, account_command: Path | None = None, model: str | None = None
+    claude_binary: str, account_command: Path | None = None, model: str | None = None, exclude: Sequence[str] = ()
 ) -> tuple[str, tuple[str, ...]]:
     """Name of the managed Claude Code account with the most usable capacity, plus helper diagnostics.
 
@@ -179,7 +179,7 @@ def best_claude_account(
     """
     return _run_account_helper(
         account_command or claude_account_command(),
-        ["best", "--model", model] if model else ["best"],
+        ["best", *(["--model", model] if model else []), *(arg for name in exclude for arg in ("--exclude", name))],
         binary=claude_binary,
         result_description="account name",
         label="Claude",

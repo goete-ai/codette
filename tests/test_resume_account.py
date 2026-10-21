@@ -102,16 +102,26 @@ class ClaudeRestoreTests(unittest.TestCase):
         _, accounts, calls, _ = self.turns(None, ["b"])
         self.assertEqual((accounts, calls), (["b", "b"], [["best"]]))
 
+    def test_excluded_accounts_are_never_selected_or_restored(self) -> None:
+        _, accounts, calls, state = self.turns("a", ["b"], exclude_accounts=["a", "c"], model="claude-fable-5-1")
+        self.assertEqual(accounts, ["b", "b"])
+        self.assertEqual(calls, [["best", "--model", "claude-fable-5-1", "--exclude", "a", "--exclude", "c"]])
+        self.assertEqual(state.account, "b")
+
 
 class CodexRestoreTests(unittest.TestCase):
-    def run_turns(self, records, *, best_provider=False):
+    def run_turns(self, records, *, best_provider=False, exclude=()):
         cfg = best_provider_config() if best_provider else make_config()
         cfg.codex.best_account = True
+        cfg.codex.exclude_accounts = list(exclude)
+        self.excludes = []
         runner = SubprocessCodexRunner()
         state = SessionState(session_id="s", account="a")
         homes = {"a": Path("/accounts/a"), "b": Path("/accounts/b")}
 
         def resolve(*, account_name, best_account, **kwargs):
+            if best_account:
+                self.excludes.append(kwargs["exclude"])
             name = "b" if best_account else account_name
             return AccountResolution(homes[name], name=name)
 
@@ -143,6 +153,11 @@ class CodexRestoreTests(unittest.TestCase):
     def test_drained_restored_account_falls_back_to_best(self) -> None:
         used, _ = self.run_turns([{"name": "a", "usable": False}])
         self.assertEqual(used, ["b", "b"])
+
+    def test_excluded_restored_account_is_not_reused(self) -> None:
+        used, status_calls = self.run_turns([{"name": "a", "usable": True}], exclude=["a"])
+        self.assertEqual((used, status_calls), (["b", "b"], 0))
+        self.assertEqual(self.excludes, [["a"]])
 
     def test_best_provider_does_not_keep_a_credits_only_account(self) -> None:
         used, _ = self.run_turns([{"name": "a", "usable": True, "selection": "credits"}], best_provider=True)

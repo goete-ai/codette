@@ -116,6 +116,10 @@ Enable tracker backup parsing/reconciliation:
 - Use `--account-name NAME` to select a managed account, or `--best-account` to select the usable
   managed account with the most capacity and keep it until usage exhaustion. Resolved homes are cached.
   A resumed run keeps the account it was using until that account runs out.
+- Use `--exclude-account NAME` (repeatable) to keep `--best-account` and `--best-provider` from ever
+  selecting a managed account. A bare name belongs to the `--backend` provider; write `codex:NAME` or
+  `claude:NAME` to name the provider, which `--best-provider` requires. `codex.exclude_accounts` and
+  `claude.exclude_accounts` set the same lists in `codette.toml`, and the flag adds to them.
 - You can bypass real Codex calls for tests with `codex.mock_responses_file` or `--mock-responses-file`.
 - Mock responses support JSON list, JSON object (`{"responses":[...]}`), or plain text (one response per line).
 - Set `codex.mock_log_file` (or `--mock-log-file`) to capture prompt/response JSONL for assertions.

@@ -69,6 +69,7 @@ Common options:
 | `--reasoning-effort LEVEL` | Override the model's reasoning effort |
 | `--account-name NAME` / `--best-account` | Use a named managed account, or the one with the most capacity |
 | `--best-provider` | Choose between Codex and Claude by remaining capacity |
+| `--exclude-account [PROVIDER:]NAME` | Never select this account when rotating (repeatable) |
 | `--codex-transport server` | Run Codex turns through the account's app-server daemon, shared with the Codex TUI |
 | `--mock-responses-file FILE` | Replay canned agent replies instead of calling an agent |
 

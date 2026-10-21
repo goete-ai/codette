@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from .account_selection import account_statuses
 from .claude_runner import _format_wait
-from .codex_runner import ProviderExhaustedError, SessionState, _wait_for_capacity_retry, unusable_accounts
+from .codex_runner import ProviderExhaustedError, SessionState, _wait_for_capacity_retry, excluded_accounts
 from .common import StopController
 from .config import BACKENDS, AppConfig
 from .ui import err
@@ -134,8 +134,8 @@ class ProviderSelector:
     def juice(self, cfg: AppConfig, provider: str, state: SessionState | None = None) -> float:
         agent = cfg.claude if provider == "claude" else cfg.codex
         model = cfg.claude.model if provider == "claude" else None
-        # Accounts found unable to use the task's model count for nothing.
-        unusable = set(unusable_accounts(state, provider, agent.model)) if state is not None else set()
+        # Excluded accounts, and those found unable to use the task's model, count for nothing.
+        unusable = set(excluded_accounts(agent, state))
         today = self._today()
         return sum(
             self._account_juice(provider, account, today)
