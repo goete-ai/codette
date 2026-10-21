@@ -37,8 +37,10 @@ NOW = 1_800_000_000.0
 HOUR = 3600.0
 
 
-def account(plan, weekly, usable=True, selection="subscription", resets_in_hours=None):
+def account(plan, weekly, usable=True, selection="subscription", resets_in_hours=None, name=None):
     record = {"plan": plan, "weekly_remaining_percent": weekly, "usable": usable, "selection": selection}
+    if name is not None:
+        record["name"] = name
     if resets_in_hours is not None:
         record["weekly_resets_at"] = int(NOW + resets_in_hours * HOUR)
     return record
@@ -129,6 +131,14 @@ class PlanTests(unittest.TestCase):
             with self.subTest(resets_in_hours=resets_in_hours):
                 chooser, _ = selector(codex=[[account("plus", 100, resets_in_hours=resets_in_hours)]])
                 self.assertAlmostEqual(chooser.juice(cfg, "codex"), expected)
+
+    def test_accounts_that_cannot_use_the_model_count_for_nothing(self) -> None:
+        chooser, _ = selector(codex=[[account("pro", 50, name="tenth"), account("plus", 100, name="sixth")]])
+        cfg = make_config()
+        cfg.codex.model = "gpt-6.1-sol"
+        state = SessionState(unusable_accounts={("codex", "tenth", "gpt-6.1-sol"), ("codex", "sixth", "other")})
+        self.assertAlmostEqual(chooser.juice(cfg, "codex", state), 1.0)
+        self.assertAlmostEqual(chooser.juice(cfg, "codex"), 11.0)
 
     def test_codex_pro_counts_half_after_october_29(self) -> None:
         chooser, _ = selector(today=date(2026, 10, 30), codex=[[account("pro", 50)]])
@@ -485,7 +495,10 @@ class HelperTests(unittest.TestCase):
         ) as run:
             with self.assertRaises(NoAvailableAccountError):
                 resolve_codex_account(account_name=None, best_account=True, codex_binary="codex", no_credits=True)
-        self.assertEqual(run.call_args.args[0][1:], ["best", "--no-credits"])
+            self.assertEqual(run.call_args.args[0][1:], ["best", "--no-credits"])
+            with self.assertRaises(NoAvailableAccountError):
+                resolve_codex_account(account_name=None, best_account=True, codex_binary="codex", exclude=["a", "b"])
+            self.assertEqual(run.call_args.args[0][1:], ["best", "--exclude", "a", "--exclude", "b"])
 
     def test_best_claude_account_passes_model(self) -> None:
         with patch(

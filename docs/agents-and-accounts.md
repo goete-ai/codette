@@ -162,6 +162,11 @@ until an account becomes available or you interrupt the wait. Setup and other he
 stop the run. Availability waits reset prior usage-failure counts and the model-capacity backoff.
 Retries stop if the same account hits its usage limit twice during that logical turn (including after
 switching away and back). This guard resets after a successful turn; availability is never cached.
+If an account rejects the model itself (errors matching `MODEL_UNAVAILABLE_MESSAGES`, such as "The
+'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account"), Codette skips that
+account for that model for the rest of the run: it asks `best --exclude NAME` and retries the turn on
+another account, or, with `--best-provider`, chooses a provider again with that account's capacity
+not counted. Without `--best-account` the turn fails.
 `--account-name` does not automatically switch accounts.
 Transient errors matching the case-insensitive substrings in `RETRYABLE_TRANSIENT_ERROR_MESSAGES`
 in `src/codette/codex_runner.py` retry using the model-capacity policy. The list covers model capacity,

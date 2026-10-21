@@ -16,9 +16,12 @@ from codette import codex_app_server
 from codette.account_selection import AccountResolution
 from codette.cli import apply_cli_overrides, parse_args
 from codette.codex_runner import (
+    ProviderExhaustedError,
     SessionState,
     SubprocessCodexRunner,
+    _codex_failure_kind,
     _ModelCapacityError,
+    _ModelUnavailableError,
     _server_session_params,
     _UsageLimitError,
 )
@@ -254,6 +257,73 @@ class ServerTurnTests(ServerCase):
 ACTIVE_WRITER = (
     "Error: thread/resume: thread/resume failed: thread t1 already has an active writer (code -32600)"
 )
+
+
+UNSUPPORTED_MODEL = {
+    "message": (
+        '{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The \'gpt-6.1-sol\' '
+        'model is not supported when using Codex with a ChatGPT account."}}'
+    ),
+    "codexErrorInfo": "other",
+}
+
+
+class UnavailableModelTests(ServerCase):
+    def test_unsupported_model_is_classified(self) -> None:
+        line = '{"type":"error","message":"The \'gpt-6.1-sol\' model is not supported when using Codex with a ChatGPT account."}'
+        self.assertEqual(_codex_failure_kind(line), "model")
+
+    def rejecting_then_working(self, other: Path):
+        first = self.serve(
+            {
+                "thread/start": lambda *_: thread_result("t1"),
+                "turn/start": completing_turn(status="failed", error=UNSUPPORTED_MODEL),
+                "thread/read": lambda *_: thread_result("t1", "systemError"),
+                "thread/archive": lambda *_: {},
+                "thread/unarchive": lambda *_: thread_result("t1", "notLoaded"),
+            }
+        )
+        second = self.serve({"thread/resume": lambda *_: thread_result("t1"), "turn/start": completing_turn("two")}, other)
+        return first, second
+
+    def test_rotating_accounts_skip_an_account_that_cannot_use_the_model(self) -> None:
+        other = fake_codex_home()
+        self.addCleanup(shutil.rmtree, other, ignore_errors=True)
+        _, second = self.rejecting_then_working(other)
+        codex = server_config(best_account=True, model="gpt-6.1-sol")
+        state = SessionState()
+        homes = {(): AccountResolution(self.home, name="a"), ("a",): AccountResolution(other, name="b")}
+        excludes = []
+
+        def resolve(**kwargs):
+            excludes.append(tuple(kwargs["exclude"]))
+            return homes[tuple(kwargs["exclude"])]
+
+        with patch("codette.codex_runner.resolve_codex_account", side_effect=resolve):
+            self.assertEqual(self.run_turn(codex, state), "two")
+        self.assertEqual(excludes, [(), ("a",)])
+        self.assertEqual(state.unusable_accounts, {("codex", "a", "gpt-6.1-sol")})
+        self.assertEqual((state.session_id, state.account), ("t1", "b"))
+        self.assertEqual(second.methods(), ["thread/resume", "turn/start"])
+        self.assertIn("Codex account a cannot use gpt-6.1-sol", self.stderr.getvalue())
+
+    def test_best_provider_reports_the_account_to_the_selector(self) -> None:
+        self.rejecting_then_working(fake_codex_home())
+        codex = server_config(best_account=True, best_provider=True, model="gpt-6.1-sol")
+        state = SessionState()
+        with (
+            patch("codette.codex_runner.resolve_codex_account", return_value=AccountResolution(self.home, name="a")),
+            self.assertRaises(ProviderExhaustedError) as caught,
+        ):
+            self.run_turn(codex, state)
+        self.assertTrue(caught.exception.depleted)
+        self.assertEqual(state.unusable_accounts, {("codex", "a", "gpt-6.1-sol")})
+
+    def test_without_rotation_the_turn_fails(self) -> None:
+        self.rejecting_then_working(fake_codex_home())
+        with self.assertRaises(_ModelUnavailableError) as caught:
+            self.run_turn(server_config(model="gpt-6.1-sol"), SessionState())
+        self.assertIn("is not supported when using Codex with a ChatGPT account", str(caught.exception))
 
 
 class ExecActiveWriterTests(ServerCase):

@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from .account_selection import account_statuses
 from .claude_runner import _format_wait
-from .codex_runner import ProviderExhaustedError, SessionState, _wait_for_capacity_retry
+from .codex_runner import ProviderExhaustedError, SessionState, _wait_for_capacity_retry, unusable_accounts
 from .common import StopController
 from .config import BACKENDS, AppConfig
 from .ui import err
@@ -103,7 +103,7 @@ class ProviderSelector:
             if state.account is not None:
                 self._switch(state.backend, state)
             else:
-                self._switch(self._choose(cfg, stop_controller, preferred=state.backend), state)
+                self._switch(self._choose(cfg, state, stop_controller, preferred=state.backend), state)
 
     def handle_exhausted(
         self,
@@ -118,24 +118,30 @@ class ProviderSelector:
         if exc.depleted:
             # Moving to another account forfeits its cached context either way, so there is no reason to
             # prefer the current provider: choose afresh, except for the return to Claude.
-            juice = self._juice_all(cfg)
+            juice = self._juice_all(cfg, state)
             if current == "codex" and self.return_to_claude and juice["claude"] > 0:
                 self.return_to_claude = False
                 self._switch("claude", state)
                 return
         else:
             # No account of the current provider is usable, whatever its status reports.
-            juice = {current: 0.0, other: self.juice(cfg, other)}
-        backend = self._choose(cfg, stop_controller, preferred=current, resets_at=exc.resets_at, juice=juice)
+            juice = {current: 0.0, other: self.juice(cfg, other, state)}
+        backend = self._choose(cfg, state, stop_controller, preferred=current, resets_at=exc.resets_at, juice=juice)
         if current == "claude" and backend == "codex" and exc.session_limited:
             self.return_to_claude = True
         self._switch(backend, state)
 
-    def juice(self, cfg: AppConfig, provider: str) -> float:
+    def juice(self, cfg: AppConfig, provider: str, state: SessionState | None = None) -> float:
         agent = cfg.claude if provider == "claude" else cfg.codex
         model = cfg.claude.model if provider == "claude" else None
+        # Accounts found unable to use the task's model count for nothing.
+        unusable = set(unusable_accounts(state, provider, agent.model)) if state is not None else set()
         today = self._today()
-        return sum(self._account_juice(provider, account, today) for account in self._statuses(provider, agent.binary, model))
+        return sum(
+            self._account_juice(provider, account, today)
+            for account in self._statuses(provider, agent.binary, model)
+            if account.get("name") not in unusable
+        )
 
     def _account_juice(self, provider: str, account: dict[str, Any], today: date) -> float:
         if account.get("usable") is not True:
@@ -162,12 +168,13 @@ class ProviderSelector:
             return _WEEK_SECONDS
         return max(_MIN_RESET_SECONDS, float(resets_at) - self._now())
 
-    def _juice_all(self, cfg: AppConfig) -> dict[str, float]:
-        return {provider: self.juice(cfg, provider) for provider in BACKENDS}
+    def _juice_all(self, cfg: AppConfig, state: SessionState) -> dict[str, float]:
+        return {provider: self.juice(cfg, provider, state) for provider in BACKENDS}
 
     def _choose(
         self,
         cfg: AppConfig,
+        state: SessionState,
         stop_controller: StopController,
         *,
         preferred: str,
@@ -176,7 +183,7 @@ class ProviderSelector:
     ) -> str:
         """The provider with the most juice (preferring ``preferred`` on ties), waiting while neither has any."""
         while True:
-            current = juice if juice is not None else self._juice_all(cfg)
+            current = juice if juice is not None else self._juice_all(cfg, state)
             best = max(BACKENDS, key=lambda provider: (current[provider], provider == preferred))
             summary = ", ".join(f"{_LABELS[provider]} {current[provider]:.2f}" for provider in BACKENDS)
             if current[best] > 0:

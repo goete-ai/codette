@@ -5,7 +5,7 @@ import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, MutableMapping
+from typing import Any, MutableMapping, Sequence
 
 from .common import CodetteError
 
@@ -134,6 +134,7 @@ def resolve_codex_account(
     account_command: Path | None = None,
     home_cache: AccountHomeCache | None = None,
     no_credits: bool = False,
+    exclude: Sequence[str] = (),
 ) -> AccountResolution | None:
     if account_name is not None and best_account:
         raise CodetteError("--account-name and --best-account cannot be used together")
@@ -150,7 +151,7 @@ def resolve_codex_account(
     if best_account:
         selected_name, diagnostics = _run_account_helper(
             helper,
-            ["best", "--no-credits"] if no_credits else ["best"],
+            ["best", *(["--no-credits"] if no_credits else []), *(arg for name in exclude for arg in ("--exclude", name))],
             binary=codex_binary,
             result_description="account name",
         )

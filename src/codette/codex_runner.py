@@ -77,6 +77,14 @@ class SessionState:
     claude_model_pin: str | None = None
     # Config of the backend's latest turn (after any per-task override), for the interactive resume command.
     agent_config: AgentConfig | None = None
+    # (provider, account, model) triples found unable to use that model this run, such as an account whose
+    # plan does not offer it. Rotating account and provider selection skip them.
+    unusable_accounts: set[tuple[str, str, str | None]] = field(default_factory=set)
+
+
+def unusable_accounts(state: SessionState, provider: str, model: str | None) -> list[str]:
+    """Accounts of ``provider`` found unable to use ``model`` this run, sorted."""
+    return sorted(name for p, name, m in state.unusable_accounts if p == provider and m == model)
 
 
 class CodexRunner(Protocol):
@@ -503,6 +511,11 @@ class ProviderExhaustedError(CodetteError):
         self.session_limited = session_limited
 
 
+class _ModelUnavailableError(CodetteError):
+    """The account cannot use the requested model, for example because its plan does not offer it. Another
+    account may."""
+
+
 class _ModelCapacityError(CodetteError):
     """A transient capacity or overload error; progressed means the failed attempt did work first."""
 
@@ -619,7 +632,17 @@ def _codex_failure_kind(line: str) -> str | None:
         "out of tokens",
     )):
         return "usage"
+    if any(fragment in normalized for fragment in MODEL_UNAVAILABLE_MESSAGES):
+        return "model"
     return "other"
+
+
+# Lower-case fragments of errors meaning the account cannot use the requested model.
+MODEL_UNAVAILABLE_MESSAGES = [
+    "is not supported when using codex with",
+    "does not have access to the model",
+    "do not have access to the model",
+]
 
 
 CAPACITY_BACKOFF_INITIAL_SECONDS = 5.0
@@ -839,7 +862,10 @@ def _run_app_server_turn(
         raise _UsageLimitError(failure)
     if kind == "capacity":
         raise _ModelCapacityError(failure, progressed=progressed)
-    raise CodetteError(failure + save_failure_output("codette_codex_failure_", raw_tail))
+    full_output = save_failure_output("codette_codex_failure_", raw_tail)
+    if kind == "model":
+        raise _ModelUnavailableError(failure + full_output)
+    raise CodetteError(failure + full_output)
 
 
 class SubprocessCodexRunner:
@@ -914,6 +940,22 @@ class SubprocessCodexRunner:
                 delay, backoff = capacity_retry_delay(backoff, exc)
                 err(f"Transient Codex error; retrying this turn in {delay:.1f}s. {exc}", level="warning")
                 _wait_for_capacity_retry(delay, stop_controller)
+            except _ModelUnavailableError as exc:
+                account_backoff = 60.0
+                name = state.account
+                if not codex.best_account or name is None:
+                    raise
+                self._best_account = None
+                state.unusable_accounts.add(("codex", name, codex.model))
+                if stop_controller.requested:
+                    raise StopAfterTurn("Stop requested by user") from exc
+                message = (
+                    f"Codex account {name} cannot use {codex.model or 'the default model'}; "
+                    "skipping it for that model for the rest of this run."
+                )
+                if codex.best_provider:
+                    raise ProviderExhaustedError("codex", f"{message} {exc}", depleted=True) from exc
+                err(f"{message} Re-querying best and retrying this turn. {exc}", level="warning")
             except _UsageLimitError as exc:
                 account_backoff = 60.0
                 self._best_account = None
@@ -1063,7 +1105,7 @@ class SubprocessCodexRunner:
     def _restored_account(self, codex: CodexConfig, state: SessionState) -> AccountResolution | None:
         """The account a resumed session last ran under, while it has capacity, so its cached context is kept."""
         name = state.account
-        if name is None:
+        if name is None or name in unusable_accounts(state, "codex", codex.model):
             return None
         try:
             records = account_statuses("codex", codex.binary, name=name)
@@ -1116,6 +1158,7 @@ class SubprocessCodexRunner:
                 home_cache=self._account_home_cache,
                 # Spending credits are not plan capacity; switch providers instead of using them.
                 no_credits=codex.best_provider,
+                exclude=unusable_accounts(state, "codex", codex.model),
             )
             if codex.best_account and account is not None:
                 self._best_account = replace(account, diagnostics=())
@@ -1191,15 +1234,18 @@ class SubprocessCodexRunner:
             err_msg = summarize_failure_output(error_messages, error_tail)
             if ACTIVE_WRITER_MESSAGE in err_msg and resume_selector and resume_selector != "--last":
                 raise _ActiveWriterError(f"codex exec failed ({return_code}): {err_msg}", resume_selector)
-            if failure_kind in {"usage", "capacity"}:
+            if failure_kind in {"usage", "capacity", "model"}:
                 if codex.sticky_session and streamed_thread_id:
                     state.session_id = streamed_thread_id
                     state.consumed_initial_resume = True
                 message = f"codex exec failed ({return_code}): {err_msg}"
                 if failure_kind == "usage":
                     raise _UsageLimitError(message)
-                raise _ModelCapacityError(message, progressed=progressed)
+                if failure_kind == "capacity":
+                    raise _ModelCapacityError(message, progressed=progressed)
             full_output = save_failure_output("codette_codex_failure_", error_tail)
+            if failure_kind == "model":
+                raise _ModelUnavailableError(f"codex exec failed ({return_code}): {err_msg}{full_output}")
             raise CodetteError(f"codex exec failed ({return_code}): {err_msg}{full_output}")
 
         if codex.sticky_session:
