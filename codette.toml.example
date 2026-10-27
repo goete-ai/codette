@@ -6,6 +6,9 @@ backend = "codex"
 enabled = false
 # Executable name on PATH or an absolute path to the queuetie launcher.
 binary = "queuetie"
+# When the agent says a task is not done and queuetie reports unfinished blockers, set the task
+# aside, work on a ready blocker first (after prompts.switch_task), and return to it once unblocked.
+switch_to_blockers = true
 
 [codex]
 # Path to codex CLI binary
@@ -188,6 +191,14 @@ TODO item {task_id}: Enumerate the tasks required to fully and completely comple
 wip_commit = """
 Task {task_id} is still in progress after {turn_count} work turns.
 Create a WIP commit for current progress limited to files under the current working directory.
+If there is nothing to commit, reply with a short explanation.
+"""
+
+# With queuetie, sent when task {task_id} is set aside to work on its blocker {blocker_id} first.
+# "" skips the turn.
+switch_task = """
+TODO item {task_id} is blocked by {blocker_id}, so Codette will work on {blocker_id} next and return to {task_id} once it is unblocked.
+Create a WIP commit of the progress on {task_id} so far, limited to files under the current working directory, so it stays separate from the work on {blocker_id}. Do not start {blocker_id} yet.
 If there is nothing to commit, reply with a short explanation.
 """
 

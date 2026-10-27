@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +21,9 @@ class PersistedRunState:
     mock_index: int = 0
     backend: str = "codex"
     account: str | None = None
+    # With queuetie, the blocker a switch_task phase moves to, and the blocked tasks to return to (last first).
+    switch_task_id: str | None = None
+    suspended_task_ids: list[str] = field(default_factory=list)
 
 
 class CheckpointStore:
@@ -89,6 +92,10 @@ class CheckpointStore:
             raise CodetteError(f"Invalid checkpoint value mock_index={mock_index} in {self.path}")
         backend = str(raw.get("backend") or "codex").strip().lower()
         account = str(raw.get("account") or "").strip() or None
+        switch_task_id = str(raw.get("switch_task_id") or "").strip() or None
+        suspended_raw = raw.get("suspended_task_ids") or []
+        if not isinstance(suspended_raw, list) or not all(isinstance(item, str) and item.strip() for item in suspended_raw):
+            raise CodetteError(f"Invalid checkpoint value suspended_task_ids={suspended_raw!r} in {self.path}")
 
         return PersistedRunState(
             version=version,
@@ -102,4 +109,6 @@ class CheckpointStore:
             mock_index=mock_index,
             backend=backend,
             account=account,
+            switch_task_id=switch_task_id,
+            suspended_task_ids=[item.strip() for item in suspended_raw],
         )

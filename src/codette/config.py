@@ -138,6 +138,13 @@ class PromptConfig:
         "n if tests are not required\n"
         "No other text."
     )
+    switch_task: str = (
+        "TODO item {task_id} is blocked by {blocker_id}, so Codette will work on {blocker_id} next and "
+        "return to {task_id} once it is unblocked.\n"
+        "Create a WIP commit of the progress on {task_id} so far, limited to files under the current "
+        "working directory, so it stays separate from the work on {blocker_id}. Do not start {blocker_id} yet.\n"
+        "If there is nothing to commit, reply with a short explanation."
+    )
     initial_no_tests: str = (
         "TODO item {task_id}: Fully, completely, expansively, and exhaustively complete the step in TODO.md. "
         "Go beyond the letter to the spirit of the task. "
@@ -149,6 +156,8 @@ class PromptConfig:
 class QueuetieConfig:
     enabled: bool = False
     binary: str = "queuetie"
+    # When a task is not done and queuetie reports it blocked, work on a ready blocker first.
+    switch_to_blockers: bool = True
 
 
 @dataclass
@@ -277,6 +286,9 @@ def load_config(path: Path) -> AppConfig:
         raise CodetteError("queuetie.enabled must be a boolean")
     if not isinstance(queuetie_binary, str) or not queuetie_binary.strip():
         raise CodetteError("queuetie.binary must be a non-empty string")
+    queuetie_switch = queuetie_raw.get("switch_to_blockers", True)
+    if not isinstance(queuetie_switch, bool):
+        raise CodetteError("queuetie.switch_to_blockers must be a boolean")
     backend = str(raw.get("backend", "codex")).strip().lower()
     if backend not in BACKENDS:
         raise CodetteError(f"backend must be one of: {', '.join(BACKENDS)}")
@@ -381,6 +393,7 @@ def load_config(path: Path) -> AppConfig:
         series_keep_going=str(prompts_raw.get("series_keep_going", PromptConfig.series_keep_going)),
         requires_tests=str(prompts_raw.get("requires_tests", PromptConfig.requires_tests)),
         initial_no_tests=str(prompts_raw.get("initial_no_tests", PromptConfig.initial_no_tests)),
+        switch_task=str(prompts_raw.get("switch_task", PromptConfig.switch_task)),
     )
     checkpoint = CheckpointConfig(
         enabled=bool(checkpoint_raw.get("enabled", True)),
@@ -409,7 +422,9 @@ def load_config(path: Path) -> AppConfig:
         raise CodetteError("ui.transcript_capture_mode must be 'messages' or 'full'")
 
     return AppConfig(
-        queuetie=QueuetieConfig(enabled=queuetie_enabled, binary=queuetie_binary),
+        queuetie=QueuetieConfig(
+            enabled=queuetie_enabled, binary=queuetie_binary, switch_to_blockers=queuetie_switch
+        ),
         backend=backend,
         claude=claude,
         codex=codex,

@@ -10,7 +10,9 @@ start with [getting-started.md](getting-started.md). Agent backends, accounts an
 2. If the TODO text includes a no-test hint, asks Codex whether tests are required (`y`/`n`).
 3. Runs an initial prompt for that task (`initial` or `initial_no_tests` based on the decision).
 4. Repeatedly asks Codex `is_done` (`y`/`n`).
-5. If `n`, sends `keep_going` and asks again.
+5. If `n`, sends `keep_going` and asks again. With queuetie, a task that has unfinished blockers is
+   set aside while Codette works on a ready blocker, then resumed (see
+   [Working on blockers first](agents-and-accounts.md#working-on-blockers-first)).
 6. Optionally asks Codex to create periodic WIP commits every N work turns.
 7. When done, asks Codex to move the item from `TODO.md` to `DONE.md`.
 8. Asks Codex to create a commit scoped to files under that working directory.

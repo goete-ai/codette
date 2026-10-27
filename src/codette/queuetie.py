@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 from .common import CodetteError
 from .config import AppConfig
@@ -41,9 +42,16 @@ def _translate(settings: dict[str, str], provider: str, backend: str, task_id: s
     return translated
 
 
-def task_config(cfg: AppConfig, work_dir: Path, task_id: str) -> AppConfig:
-    if not cfg.queuetie.enabled:
-        return cfg
+@dataclass
+class TaskStatus:
+    complete: bool
+    # The unfinished tasks this one directly requires or must come after.
+    blockers: list[str]
+    # No blockers and no active deferral: it can be worked on now.
+    ready: bool
+
+
+def _status(cfg: AppConfig, work_dir: Path, task_id: str) -> dict[str, Any]:
     command = [cfg.queuetie.binary, "status", "--root", str(work_dir.resolve()), "--json", "--", task_id]
     try:
         result = subprocess.run(command, cwd=work_dir, capture_output=True, text=True, check=False, timeout=30)
@@ -59,7 +67,47 @@ def task_config(cfg: AppConfig, work_dir: Path, task_id: str) -> AppConfig:
     if not isinstance(payload, dict) or payload.get("ok") is not True or payload.get("schema_version") != 1:
         raise CodetteError("Queuetie status returned an unsupported or unsuccessful response")
     data = payload.get("data")
-    if not isinstance(data, dict) or "model_override" not in data:
+    if not isinstance(data, dict):
+        raise CodetteError("Queuetie status returned an unsupported or unsuccessful response")
+    return data
+
+
+def task_status(cfg: AppConfig, work_dir: Path, task_id: str) -> TaskStatus:
+    data = _status(cfg, work_dir, task_id)
+    rows = data.get("blockers")
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and row.get("task") for row in rows):
+        raise CodetteError(f"Queuetie status for task {task_id!r} lacks a blockers list")
+    blockers = [str(row["task"]) for row in rows]
+    return TaskStatus(
+        complete=data.get("complete") is True,
+        blockers=blockers,
+        ready=not blockers and data.get("prerequisite_ready") is True and data.get("deferred") is not True,
+    )
+
+
+def workable_blocker(cfg: AppConfig, work_dir: Path, blockers: list[str]) -> str | None:
+    """The first of blockers, or of their own blockers in turn, that can be worked on now."""
+    seen: set[str] = set()
+    pending = list(reversed(blockers))
+    while pending:
+        task_id = pending.pop()
+        if task_id in seen:
+            continue
+        seen.add(task_id)
+        status = task_status(cfg, work_dir, task_id)
+        if status.complete:
+            continue
+        if status.ready:
+            return task_id
+        pending.extend(reversed(status.blockers))
+    return None
+
+
+def task_config(cfg: AppConfig, work_dir: Path, task_id: str) -> AppConfig:
+    if not cfg.queuetie.enabled:
+        return cfg
+    data = _status(cfg, work_dir, task_id)
+    if "model_override" not in data:
         raise CodetteError(
             "Queuetie status lacks model_override; update queuetie to a version supporting model overrides"
         )

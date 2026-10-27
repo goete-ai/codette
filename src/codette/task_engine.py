@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from time import perf_counter
 
@@ -14,7 +14,7 @@ from .common import CodetteError, StopAfterTurn, StopController
 from .config import AppConfig
 from .parsing import answer_text, answer_token, format_prompt
 from .refusal_fallback import run_turn
-from .queuetie import task_config
+from .queuetie import task_config, task_status, workable_blocker
 from .tracker import next_todo_task_id, parse_tracker_snapshot, reconcile_task_move
 from .ui import err, out
 
@@ -200,6 +200,8 @@ class LoopState:
     work_turn_count: int = 1
     completed_tasks: int = 0
     total_turns: int = 0
+    switch_task_id: str | None = None
+    suspended_task_ids: list[str] = field(default_factory=list)
 
 
 PHASE_DERIVE = "derive_task_id"
@@ -209,6 +211,7 @@ PHASE_INITIAL_NO_TESTS = "initial_no_tests"
 PHASE_IS_DONE = "is_done"
 PHASE_WIP_COMMIT = "wip_commit"
 PHASE_KEEP_GOING = "keep_going"
+PHASE_SWITCH_TASK = "switch_task"
 PHASE_MOVE_TO_DONE = "move_to_done"
 PHASE_COMMIT = "commit"
 PHASE_SERIES_BOUNDARY = "series_boundary"
@@ -223,6 +226,7 @@ VALID_PHASES = {
     PHASE_IS_DONE,
     PHASE_WIP_COMMIT,
     PHASE_KEEP_GOING,
+    PHASE_SWITCH_TASK,
     PHASE_MOVE_TO_DONE,
     PHASE_COMMIT,
     PHASE_SERIES_BOUNDARY,
@@ -248,6 +252,8 @@ def _save_checkpoint(checkpoint_store: CheckpointStore | None, loop_state: LoopS
             mock_index=session_state.mock_index,
             backend=session_state.backend,
             account=session_state.account,
+            switch_task_id=loop_state.switch_task_id,
+            suspended_task_ids=list(loop_state.suspended_task_ids),
         )
     )
 
@@ -267,7 +273,74 @@ def load_loop_state(persisted: PersistedRunState | None) -> LoopState:
         work_turn_count=persisted.work_turn_count,
         completed_tasks=persisted.completed_tasks,
         total_turns=persisted.total_turns,
+        switch_task_id=persisted.switch_task_id,
+        suspended_task_ids=list(persisted.suspended_task_ids),
     )
+
+
+def _start_task(loop_state: LoopState, task_id: str) -> None:
+    loop_state.current_task_id = task_id
+    loop_state.phase = PHASE_REQUIRES_TESTS
+    loop_state.work_turn_count = 1
+
+
+def _blocker_to_switch_to(cfg: AppConfig, work_dir: Path, task_id: str, loop_state: LoopState) -> str | None:
+    """With queuetie, the blocker of an unfinished task to work on first; None keeps working on the task."""
+    if not (cfg.queuetie.enabled and cfg.queuetie.switch_to_blockers):
+        return None
+    try:
+        blockers = task_status(cfg, work_dir, task_id).blockers
+        blocker = workable_blocker(cfg, work_dir, blockers) if blockers else None
+    except CodetteError as exc:
+        err(f"Could not check queuetie blockers of task {task_id}: {exc}; continuing it.", level="warning")
+        return None
+    if not blockers:
+        return None
+    if blocker is None:
+        err(
+            f"Task {task_id} is blocked by {', '.join(blockers)}, but none can be worked on now; continuing it.",
+            level="warning",
+        )
+        return None
+    if blocker == task_id or blocker in loop_state.suspended_task_ids:
+        raise CodetteError(
+            f"Task {task_id} is blocked by {blocker}, which is already waiting on it; fix the cycle in queuetie"
+        )
+    return blocker
+
+
+def _resume_suspended(cfg: AppConfig, work_dir: Path, loop_state: LoopState) -> bool:
+    """At task selection, return to the latest task set aside for a blocker, or to its next ready blocker.
+
+    False leaves selection to the agent: no task is waiting, or the latest one is blocked with nothing
+    ready to work on (it stays waiting and is checked again at the next selection).
+    """
+    if not cfg.queuetie.enabled:
+        return False
+    while loop_state.suspended_task_ids:
+        task_id = loop_state.suspended_task_ids[-1]
+        try:
+            status = task_status(cfg, work_dir, task_id)
+            blocker = workable_blocker(cfg, work_dir, status.blockers) if status.blockers else None
+        except CodetteError as exc:
+            err(f"Could not check queuetie status of waiting task {task_id}: {exc}", level="warning")
+            return False
+        if status.complete:
+            loop_state.suspended_task_ids.pop()
+            continue
+        if not status.blockers:
+            loop_state.suspended_task_ids.pop()
+            out(f"Returning to task: {task_id}")
+            loop_state.current_task_id = task_id
+            loop_state.phase = PHASE_KEEP_GOING
+            loop_state.work_turn_count = 1
+            return True
+        if blocker is None or blocker in loop_state.suspended_task_ids:
+            return False
+        out(f"Task {task_id} is still blocked; working on {blocker} first.")
+        _start_task(loop_state, blocker)
+        return True
+    return False
 
 
 def _classify_response(cfg: AppConfig, prompt_type: str, response: str) -> str:
@@ -454,6 +527,8 @@ def run_loop(
         raise CodetteError(f"Invalid checkpoint phase: {current.phase!r}")
     if current.phase not in PHASES_WITHOUT_TASK_ID and not current.current_task_id:
         raise CodetteError(f"Invalid checkpoint: phase {current.phase!r} requires current_task_id")
+    if current.phase == PHASE_SWITCH_TASK and not current.switch_task_id:
+        raise CodetteError(f"Invalid checkpoint: phase {current.phase!r} requires switch_task_id")
     if commit_scope_guardrail:
         try:
             enforce_commit_scope(work_dir)
@@ -475,6 +550,9 @@ def run_loop(
             if current.phase == PHASE_DERIVE:
                 cfg = default_cfg
                 configured_task_id = None
+                if _resume_suspended(cfg, work_dir, current):
+                    _save_checkpoint(checkpoint_store, current, state)
+                    continue
                 derive_response = _run_turn_logged(
                     cfg,
                     work_dir,
@@ -528,9 +606,7 @@ def run_loop(
                     out("No remaining TODO tasks reported by Codex; stopping.", level="muted")
                     break
 
-                current.current_task_id = task_id
-                current.phase = PHASE_REQUIRES_TESTS
-                current.work_turn_count = 1
+                _start_task(current, task_id)
                 out(f"Processing task: {task_id}")
                 _save_checkpoint(checkpoint_store, current, state)
                 continue
@@ -751,7 +827,11 @@ def run_loop(
                 if token in cfg.behavior.yes_values:
                     current.phase = PHASE_MOVE_TO_DONE
                 elif token in cfg.behavior.no_values:
-                    if (
+                    blocker = _blocker_to_switch_to(cfg, work_dir, task_id, current)
+                    if blocker is not None:
+                        current.switch_task_id = blocker
+                        current.phase = PHASE_SWITCH_TASK
+                    elif (
                         cfg.behavior.wip_commit_every_n_turns > 0
                         and current.work_turn_count % cfg.behavior.wip_commit_every_n_turns == 0
                     ):
@@ -782,6 +862,32 @@ def run_loop(
                     event_logger=event_logger,
                 )
                 current.phase = PHASE_KEEP_GOING
+                _save_checkpoint(checkpoint_store, current, state)
+                continue
+
+            if current.phase == PHASE_SWITCH_TASK:
+                blocker = current.switch_task_id
+                assert blocker is not None
+                out(f"Task {task_id} is blocked by {blocker}; working on {blocker} first.", level="warning")
+                if cfg.prompts.switch_task.strip():
+                    _run_turn_logged(
+                        cfg,
+                        work_dir,
+                        state,
+                        stop_controller,
+                        runner,
+                        prompt=format_prompt(cfg.prompts.switch_task, task_id=task_id, blocker_id=blocker),
+                        prompt_type=PHASE_SWITCH_TASK,
+                        task_id=task_id,
+                        phase=current.phase,
+                        verbose=verbose,
+                        loop_state=current,
+                        event_logger=event_logger,
+                    )
+                current.suspended_task_ids.append(task_id)
+                current.switch_task_id = None
+                _start_task(current, blocker)
+                out(f"Processing task: {blocker}")
                 _save_checkpoint(checkpoint_store, current, state)
                 continue
 
@@ -873,11 +979,12 @@ def run_loop(
                 return 1
             err("Continuing to next task because stop_on_task_error=false", level="warning")
             current.current_task_id = None
+            current.switch_task_id = None
             current.phase = PHASE_DERIVE
             current.work_turn_count = 1
             _save_checkpoint(checkpoint_store, current, state)
 
-    # Keep the session and account for the next run, which starts a new run's counts from task selection.
-    _save_checkpoint(checkpoint_store, LoopState(), state)
+    # Keep the session, account and waiting tasks for the next run, which starts its counts from task selection.
+    _save_checkpoint(checkpoint_store, LoopState(suspended_task_ids=current.suspended_task_ids), state)
     out(f"Codette run finished. Tasks completed: {current.completed_tasks}", level="success")
     return 0

@@ -122,7 +122,8 @@ binary = "queuetie" # executable on PATH, or an absolute launcher path
 Set `enabled = true` to query `queuetie status --root WORK_DIR --json -- TASK_ID`
 after task selection, before its first Codex turn. The selected task's settings apply to its
 work, completion, and associated series turns. Task selection uses the normal Codette config.
-The query runs once per selected task and again when resuming a checkpoint.
+The query runs once per selected task, again when resuming a checkpoint, and after each "not done"
+answer to check for blockers (below).
 
 The current queuetie development checkout exposes raw `model_override` metadata but has not yet
 implemented its Codex provider parser. Codette's initial adapter accepts `provider = "codex"`
@@ -143,6 +144,29 @@ Omitted fields retain their configured defaults. Overrides never modify the defa
 tasks. Unknown providers, unsupported specs, missing tasks, query failures, and older queuetie
 versions without `model_override` produce errors rather than silently ignoring the request.
 The example TOML files opt out; disabled integration never invokes queuetie.
+
+### Working on blockers first
+
+An agent working on a task sometimes files a new one that the task requires. With queuetie enabled,
+each time the agent answers that a task is not done, Codette asks queuetie for the task's unfinished
+blockers. If it has any, Codette works on a blocker first instead of sending `keep_going`:
+
+1. It picks the first blocker that queuetie reports ready (no blockers of its own and no active
+   deferral), searching a blocked blocker's own blockers in turn.
+2. It sends `prompts.switch_task` (placeholders `{task_id}` and `{blocker_id}`), which by default
+   asks for a WIP commit of the blocked task's progress so that the blocker's commit does not take it
+   in. Set it to `""` to skip that turn.
+3. It sets the blocked task aside and starts the blocker as a new task, from its initial prompt.
+
+At the next task selection, Codette returns to the latest task it set aside, with `keep_going`,
+once queuetie reports it unblocked. If it is still blocked, Codette starts its next ready blocker;
+if nothing is ready, the agent selects a task as usual, and the waiting task is checked again at the
+following selection. A waiting task that queuetie reports complete is dropped. The waiting tasks
+are kept in the checkpoint, including when a run finishes.
+
+When no blocker is ready, or the queuetie query fails, Codette warns and sends `keep_going` as
+usual. A blocker that is already waiting on the task (a dependency cycle) fails the task. Set
+`switch_to_blockers = false` under `[queuetie]` to always send `keep_going`.
 
 ## Account selection
 
