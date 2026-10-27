@@ -288,6 +288,24 @@ class BlockerSwitchTests(unittest.TestCase):
         self.assertIn("Task T1 is blocked by T2; working on T2 first.", output)
         self.assertIn("Returning to task: T1", output)
 
+    def test_unexpected_answer_switches_to_a_ready_blocker(self):
+        statuses = {"T1": {"blockers": ["T2"]}}
+        rc, prompts, _, _, _ = self.run_loop(
+            self.config(),
+            statuses,
+            ["T1", "started", "blocked", "wip", "started", "y", "moved", "committed", "no_task"],
+            on_prompt=lambda prompt: prompt == "commit T2" and statuses.update(T1={"complete": True}),
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(prompts[2:5], ["is_done T1", "switch T1 T2", "initial T2"])
+
+    def test_unexpected_answer_without_a_ready_blocker_still_fails(self):
+        for statuses in ({}, {"T1": {"blockers": ["T2"]}, "T2": {"deferred": True}}):
+            with self.subTest(statuses=statuses):
+                rc, prompts, _, _, _ = self.run_loop(self.config(), statuses, ["T1", "started", "blocked"])
+                self.assertEqual(rc, 1)
+                self.assertEqual(prompts[-1], "is_done T1")
+
     def test_unblocked_task_keeps_going(self):
         rc, prompts, _, _, _ = self.run_loop(
             self.config(), {}, ["T1", "started", "n", "worked", "y", "moved", "committed", "no_task"]
@@ -302,7 +320,7 @@ class BlockerSwitchTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0)
         self.assertEqual(prompts[3], "keep_going T1")
-        self.assertIn("none can be worked on now", warn.call_args_list[0].args[0])
+        self.assertIn("none of them can be worked on now", warn.call_args_list[0].args[0])
 
     def test_query_failure_keeps_going(self):
         calls = []

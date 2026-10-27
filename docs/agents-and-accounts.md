@@ -148,8 +148,9 @@ The example TOML files opt out; disabled integration never invokes queuetie.
 ### Working on blockers first
 
 An agent working on a task sometimes files a new one that the task requires. With queuetie enabled,
-each time the agent answers that a task is not done, Codette asks queuetie for the task's unfinished
-blockers. If it has any, Codette works on a blocker first instead of sending `keep_going`:
+each time the agent answers `is_done` with anything but yes (`n`, or an answer of its own such as
+`blocked`), Codette asks queuetie for the task's unfinished blockers. If one can be worked on,
+Codette works on it first instead of sending `keep_going` or failing the task:
 
 1. It picks the first blocker that queuetie reports ready (no blockers of its own and no active
    deferral), searching a blocked blocker's own blockers in turn.
@@ -164,8 +165,8 @@ if nothing is ready, the agent selects a task as usual, and the waiting task is 
 following selection. A waiting task that queuetie reports complete is dropped. The waiting tasks
 are kept in the checkpoint, including when a run finishes.
 
-When no blocker is ready, or the queuetie query fails, Codette warns and sends `keep_going` as
-usual. A blocker that is already waiting on the task (a dependency cycle) fails the task. Set
+When no blocker is ready, or the queuetie query fails, Codette warns and handles the answer as
+usual: `keep_going` for `n`, and an unexpected answer fails the task. A blocker that is already waiting on the task (a dependency cycle) fails the task. Set
 `switch_to_blockers = false` under `[queuetie]` to always send `keep_going`.
 
 ## Account selection

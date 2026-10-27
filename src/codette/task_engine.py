@@ -292,13 +292,13 @@ def _blocker_to_switch_to(cfg: AppConfig, work_dir: Path, task_id: str, loop_sta
         blockers = task_status(cfg, work_dir, task_id).blockers
         blocker = workable_blocker(cfg, work_dir, blockers) if blockers else None
     except CodetteError as exc:
-        err(f"Could not check queuetie blockers of task {task_id}: {exc}; continuing it.", level="warning")
+        err(f"Could not check queuetie blockers of task {task_id}: {exc}", level="warning")
         return None
     if not blockers:
         return None
     if blocker is None:
         err(
-            f"Task {task_id} is blocked by {', '.join(blockers)}, but none can be worked on now; continuing it.",
+            f"Task {task_id} is blocked by {', '.join(blockers)}, but none of them can be worked on now.",
             level="warning",
         )
         return None
@@ -824,14 +824,15 @@ def run_loop(
                     event_logger=event_logger,
                 )
                 token = answer_token(answer)
+                # Any answer but yes, such as an agent's own "blocked", first checks queuetie for a blocker to work on.
+                blocker = None if token in cfg.behavior.yes_values else _blocker_to_switch_to(cfg, work_dir, task_id, current)
                 if token in cfg.behavior.yes_values:
                     current.phase = PHASE_MOVE_TO_DONE
+                elif blocker is not None:
+                    current.switch_task_id = blocker
+                    current.phase = PHASE_SWITCH_TASK
                 elif token in cfg.behavior.no_values:
-                    blocker = _blocker_to_switch_to(cfg, work_dir, task_id, current)
-                    if blocker is not None:
-                        current.switch_task_id = blocker
-                        current.phase = PHASE_SWITCH_TASK
-                    elif (
+                    if (
                         cfg.behavior.wip_commit_every_n_turns > 0
                         and current.work_turn_count % cfg.behavior.wip_commit_every_n_turns == 0
                     ):
