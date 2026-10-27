@@ -42,7 +42,8 @@ def _run_tmux(server_name: str, args: list[str]) -> subprocess.CompletedProcess[
 
 
 def _tmux_socket_path(server_name: str) -> Path:
-    return Path(tempfile.gettempdir()) / f"tmux-{os.getuid()}" / server_name
+    # Where tmux puts -L sockets: $TMUX_TMPDIR or /tmp, not Python's temp dir (/var/folders/... on macOS).
+    return Path(os.environ.get("TMUX_TMPDIR") or "/tmp") / f"tmux-{os.getuid()}" / server_name
 
 
 def _tmux_server_in_use(server_name: str) -> bool:
