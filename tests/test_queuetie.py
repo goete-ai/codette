@@ -149,6 +149,7 @@ class QueuetieTests(unittest.TestCase):
         for resumed in (False, True):
             with self.subTest(resumed=resumed), tempfile.TemporaryDirectory() as td:
                 cfg = self.config()
+                cfg.queuetie.switch_to_blockers = False
                 responses = iter(
                     (["T1"] if not resumed else [])
                     + ["started", "y", "moved", "committed", "T2", "started", "y", "moved", "committed"]
@@ -221,13 +222,16 @@ class BlockerSwitchTests(unittest.TestCase):
         cfg.queuetie = QueuetieConfig(enabled=True, binary="/tools/queuetie")
         return cfg
 
-    def run_loop(self, cfg, statuses, replies, loop=None, store=None, on_prompt=None):
+    def run_loop(self, cfg, statuses, replies, loop=None, store=None, on_prompt=None, filed=None):
+        """Run with queuetie reporting statuses; filed is what the agent files during its first initial turn."""
         replies = iter(replies)
         prompts = []
 
         class Runner:
             def run(self, codex, work_dir, prompt, state, stop_controller, verbose):
                 prompts.append(prompt)
+                if filed and prompt == "initial T1":
+                    statuses.update(filed)
                 if on_prompt is not None:
                     on_prompt(prompt)
                 reply = next(replies, None)
@@ -253,7 +257,7 @@ class BlockerSwitchTests(unittest.TestCase):
         return rc, prompts, query, output.getvalue(), warn
 
     def test_blocked_task_switches_to_blocker_and_returns(self):
-        statuses = {"T1": {"blockers": ["T2"]}}
+        statuses = {}
 
         def unblock(prompt):
             if prompt == "commit T2":
@@ -265,6 +269,7 @@ class BlockerSwitchTests(unittest.TestCase):
             statuses,
             ["T1", "started", "n", "wip", "started", "y", "moved", "committed", "worked", "y", "moved", "committed", "no_task"],
             on_prompt=unblock,
+            filed={"T1": {"blockers": ["T2"]}},
         )
         self.assertEqual(rc, 0)
         self.assertEqual(
@@ -289,12 +294,13 @@ class BlockerSwitchTests(unittest.TestCase):
         self.assertIn("Returning to task: T1", output)
 
     def test_unexpected_answer_switches_to_a_ready_blocker(self):
-        statuses = {"T1": {"blockers": ["T2"]}}
+        statuses = {}
         rc, prompts, _, _, _ = self.run_loop(
             self.config(),
             statuses,
             ["T1", "started", "blocked", "wip", "started", "y", "moved", "committed", "no_task"],
             on_prompt=lambda prompt: prompt == "commit T2" and statuses.update(T1={"complete": True}),
+            filed={"T1": {"blockers": ["T2"]}},
         )
         self.assertEqual(rc, 0)
         self.assertEqual(prompts[2:5], ["is_done T1", "switch T1 T2", "initial T2"])
@@ -305,6 +311,18 @@ class BlockerSwitchTests(unittest.TestCase):
                 rc, prompts, _, _, _ = self.run_loop(self.config(), statuses, ["T1", "started", "blocked"])
                 self.assertEqual(rc, 1)
                 self.assertEqual(prompts[-1], "is_done T1")
+
+    def test_selected_task_with_a_ready_blocker_starts_the_blocker(self):
+        statuses = {"G1": {"blockers": ["T2"]}}
+        rc, prompts, _, output, _ = self.run_loop(
+            self.config(),
+            statuses,
+            ["G1", "started", "y", "moved", "committed", "no_task"],
+            on_prompt=lambda prompt: prompt == "commit T2" and statuses.update(G1={"complete": True}),
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(prompts, ["derive", "initial T2", "is_done T2", "move_to_done T2", "commit T2", "derive"])
+        self.assertIn("Task G1 is blocked by T2; working on T2 first.", output)
 
     def test_unblocked_task_keeps_going(self):
         rc, prompts, _, _, _ = self.run_loop(
@@ -327,7 +345,7 @@ class BlockerSwitchTests(unittest.TestCase):
 
         def failing(command, **kwargs):
             calls.append(command)
-            if len(calls) == 1:
+            if len(calls) <= 2:  # the selection's blocker check and model override succeed
                 return fake_queuetie({})(command)
             return subprocess.CompletedProcess(command, 2, "", "boom")
 
@@ -364,9 +382,10 @@ class BlockerSwitchTests(unittest.TestCase):
     def test_empty_switch_prompt_skips_the_turn(self):
         rc, prompts, _, _, _ = self.run_loop(
             self.config(switch_task=""),
-            statuses := {"T1": {"blockers": ["T2"]}},
+            statuses := {},
             ["T1", "started", "n", "started", "y", "moved", "committed", "no_task"],
             on_prompt=lambda prompt: prompt == "commit T2" and statuses.update(T1={"complete": True}),
+            filed={"T1": {"blockers": ["T2"]}},
         )
         self.assertEqual(rc, 0)
         self.assertEqual(prompts[2:4], ["is_done T1", "initial T2"])
@@ -424,9 +443,10 @@ class BlockerSwitchTests(unittest.TestCase):
             store = CheckpointStore(Path(td) / "checkpoint.json")
             rc, prompts, _, _, _ = self.run_loop(
                 self.config(),
-                {"T1": {"blockers": ["T2"]}},
+                {},
                 ["T1", "started", "n"],
                 store=store,
+                filed={"T1": {"blockers": ["T2"]}},
             )
             self.assertEqual(rc, 130)  # stopped at the switch turn
             persisted = store.load()

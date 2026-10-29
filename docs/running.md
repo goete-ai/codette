@@ -6,7 +6,9 @@ start with [getting-started.md](getting-started.md). Agent backends, accounts an
 
 ## The task loop
 
-1. Asks Codex to derive the next `task_id` from `TODO.md`.
+1. Asks Codex to derive the next `task_id` from `TODO.md`. The reply must be a single token, the task
+   ID or `no_task`; anything else (such as an explanation of why no task could be selected) stops the
+   run, and the checkpoint stays at task selection.
 2. If the TODO text includes a no-test hint, asks Codex whether tests are required (`y`/`n`).
 3. Runs an initial prompt for that task (`initial` or `initial_no_tests` based on the decision).
 4. Repeatedly asks Codex `is_done` (`y`/`n`).

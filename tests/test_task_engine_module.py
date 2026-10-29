@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from test_support import make_config
 
@@ -232,6 +233,37 @@ class TaskEngineModuleTests(unittest.TestCase):
                     "commit TASK-1",
                 ],
             )
+
+    def test_run_loop_rejects_a_selection_reply_that_is_not_a_task_id(self) -> None:
+        cfg = make_config()
+        reply = "There's no task ID to return: `./queue next --id` failed.\n\nThe next item is blocked."
+        runner = SequenceRunner([reply])
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            (work_dir / "TODO.md").write_text("# TODO\n")
+            (work_dir / "DONE.md").write_text("# Done\n")
+            store = CheckpointStore(work_dir / "checkpoint.json")
+            loop = LoopState(completed_tasks=3)
+            with redirect_stdout(io.StringIO()), patch("codette.task_engine.err") as err:
+                rc = run_loop(
+                    cfg,
+                    work_dir,
+                    SessionState(),
+                    StopController(),
+                    runner,
+                    max_tasks=0,
+                    verbose=False,
+                    loop_state=loop,
+                    checkpoint_store=store,
+                    commit_scope_guardrail=False,
+                )
+            persisted = store.load()
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(runner.prompts, ["derive"])
+        self.assertIn("Task selection did not return a task ID", err.call_args.args[0])
+        assert persisted is not None
+        self.assertEqual((persisted.phase, persisted.current_task_id), ("derive_task_id", None))
 
     def test_run_loop_tracker_backup_overrides_derive_and_reconciles_move(self) -> None:
         cfg = make_config()

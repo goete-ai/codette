@@ -605,7 +605,14 @@ def run_loop(
                 if task_id is None:
                     out("No remaining TODO tasks reported by Codex; stopping.", level="muted")
                     break
+                if not task_id or any(char.isspace() for char in task_id):
+                    # Typically the agent explaining why it could not select a task; never start it as one.
+                    raise CodetteError(f"Task selection did not return a task ID: {task_id[:1000]!r}")
 
+                blocker = _blocker_to_switch_to(cfg, work_dir, task_id, current)
+                if blocker is not None:
+                    out(f"Task {task_id} is blocked by {blocker}; working on {blocker} first.", level="warning")
+                    task_id = blocker
                 _start_task(current, task_id)
                 out(f"Processing task: {task_id}")
                 _save_checkpoint(checkpoint_store, current, state)

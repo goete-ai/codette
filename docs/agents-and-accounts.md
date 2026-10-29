@@ -166,7 +166,10 @@ following selection. A waiting task that queuetie reports complete is dropped. T
 are kept in the checkpoint, including when a run finishes.
 
 When no blocker is ready, or the queuetie query fails, Codette warns and handles the answer as
-usual: `keep_going` for `n`, and an unexpected answer fails the task. A blocker that is already waiting on the task (a dependency cycle) fails the task. Set
+usual: `keep_going` for `n`, and an unexpected answer fails the task. Task selection gets the same
+check: when the selected task has a ready blocker (for example a closing gate whose group still has
+pending work), Codette starts the blocker instead, and the selected task comes up again at a later
+selection. A blocker that is already waiting on the task (a dependency cycle) fails the task. Set
 `switch_to_blockers = false` under `[queuetie]` to always send `keep_going`.
 
 ## Account selection
