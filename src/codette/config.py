@@ -158,6 +158,8 @@ class QueuetieConfig:
     binary: str = "queuetie"
     # When a task is not done and queuetie reports it blocked, work on a ready blocker first.
     switch_to_blockers: bool = True
+    # With managed accounts, steer task selection away from models no account has capacity for.
+    exclude_unavailable_models: bool = True
 
 
 @dataclass
@@ -289,6 +291,9 @@ def load_config(path: Path) -> AppConfig:
     queuetie_switch = queuetie_raw.get("switch_to_blockers", True)
     if not isinstance(queuetie_switch, bool):
         raise CodetteError("queuetie.switch_to_blockers must be a boolean")
+    queuetie_exclude = queuetie_raw.get("exclude_unavailable_models", True)
+    if not isinstance(queuetie_exclude, bool):
+        raise CodetteError("queuetie.exclude_unavailable_models must be a boolean")
     backend = str(raw.get("backend", "codex")).strip().lower()
     if backend not in BACKENDS:
         raise CodetteError(f"backend must be one of: {', '.join(BACKENDS)}")
@@ -423,7 +428,10 @@ def load_config(path: Path) -> AppConfig:
 
     return AppConfig(
         queuetie=QueuetieConfig(
-            enabled=queuetie_enabled, binary=queuetie_binary, switch_to_blockers=queuetie_switch
+            enabled=queuetie_enabled,
+            binary=queuetie_binary,
+            switch_to_blockers=queuetie_switch,
+            exclude_unavailable_models=queuetie_exclude,
         ),
         backend=backend,
         claude=claude,

@@ -12,6 +12,9 @@ from .config import AppConfig
 
 EFFORT_KEYS = {"codex": "model_reasoning_effort", "claude": "effort"}
 
+# Listing a large tracker's requests or planning over it can take far longer than one task's status.
+_SLOW_QUERY_SECONDS = 300
+
 # Equivalent models across backends, used when a task's override names the other provider.
 CODEX_TO_CLAUDE_MODELS = {
     "gpt-6.1-sol": "claude-opus-5-5",
@@ -51,26 +54,99 @@ class TaskStatus:
     ready: bool
 
 
-def _status(cfg: AppConfig, work_dir: Path, task_id: str) -> dict[str, Any]:
+def _query(
+    cfg: AppConfig,
+    work_dir: Path,
+    verb: str,
+    arguments: list[str],
+    subject: str,
+    *,
+    timeout: float = 30,
+    ok_codes: tuple[int, ...] = (0,),
+) -> dict[str, Any]:
     # Queuetie finds the project from the working directory; a project's launcher may refuse --root.
-    command = [cfg.queuetie.binary, "status", "--json", "--", task_id]
+    command = [cfg.queuetie.binary, verb, "--json", *arguments]
     try:
-        result = subprocess.run(command, cwd=work_dir, capture_output=True, text=True, check=False, timeout=30)
+        result = subprocess.run(command, cwd=work_dir, capture_output=True, text=True, check=False, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise CodetteError(f"Could not query queuetie for task {task_id!r}: {exc}") from exc
-    if result.returncode:
+        raise CodetteError(f"Could not query queuetie for {subject}: {exc}") from exc
+    if result.returncode not in ok_codes:
         detail = (result.stderr.strip() or result.stdout.strip())[:2000]
-        raise CodetteError(f"Queuetie status failed for task {task_id!r} ({result.returncode}): {detail}")
+        raise CodetteError(f"Queuetie {verb} failed for {subject} ({result.returncode}): {detail}")
     try:
         payload = json.loads(result.stdout)
     except ValueError as exc:
-        raise CodetteError("Queuetie status returned invalid JSON") from exc
+        raise CodetteError(f"Queuetie {verb} returned invalid JSON") from exc
     if not isinstance(payload, dict) or payload.get("ok") is not True or payload.get("schema_version") != 1:
-        raise CodetteError("Queuetie status returned an unsupported or unsuccessful response")
+        raise CodetteError(f"Queuetie {verb} returned an unsupported or unsuccessful response")
     data = payload.get("data")
     if not isinstance(data, dict):
-        raise CodetteError("Queuetie status returned an unsupported or unsuccessful response")
+        raise CodetteError(f"Queuetie {verb} returned an unsupported or unsuccessful response")
     return data
+
+
+def _status(cfg: AppConfig, work_dir: Path, task_id: str) -> dict[str, Any]:
+    return _query(cfg, work_dir, "status", ["--", task_id], f"task {task_id!r}")
+
+
+@dataclass(frozen=True)
+class ModelRequest:
+    """An exact model request as queuetie stores it."""
+
+    provider: str
+    spec: str
+
+
+def _model_request(override: Any) -> ModelRequest | None:
+    if isinstance(override, dict) and isinstance(override.get("provider"), str) and isinstance(override.get("spec"), str):
+        return ModelRequest(override["provider"], override["spec"])
+    return None
+
+
+def pending_model_requests(cfg: AppConfig, work_dir: Path) -> list[ModelRequest]:
+    """The distinct model requests of planned, unfinished tasks."""
+    data = _query(
+        cfg, work_dir, "status", ["--has-model", "--state", "pending", "--disposition", "planned"],
+        "pending model requests", timeout=_SLOW_QUERY_SECONDS,
+    )
+    requests = [_model_request(item.get("model_override")) for item in data.get("items", []) if isinstance(item, dict)]
+    return list(dict.fromkeys(request for request in requests if request is not None))
+
+
+@dataclass(frozen=True)
+class FilteredPlan:
+    """The best recommendation that leaves out some model requests."""
+
+    task_id: str | None
+    # Pending units left out; with no task_id, the work that remains is waiting on them.
+    excluded_units: int
+
+
+def filtered_plan(cfg: AppConfig, work_dir: Path, exclude_arguments: list[str]) -> FilteredPlan:
+    # Exit 3 means nothing can be recommended although work remains.
+    data = _query(
+        cfg, work_dir, "plan", ["--id", *exclude_arguments], "the filtered plan",
+        timeout=_SLOW_QUERY_SECONDS, ok_codes=(0, 3),
+    )
+    exclusions = data.get("model_exclusions")
+    forecast = data.get("forecast")
+    if not isinstance(exclusions, dict) or not isinstance(forecast, list):
+        raise CodetteError("Queuetie plan did not report model exclusions; update queuetie to a version with --exclude-model")
+    tasks = forecast[0].get("tasks") if forecast and isinstance(forecast[0], dict) else None
+    task_id = tasks[0] if isinstance(tasks, list) and tasks and isinstance(tasks[0], str) else None
+    excluded = exclusions.get("pending_units")
+    return FilteredPlan(task_id, excluded if isinstance(excluded, int) else 0)
+
+
+def task_needs_request(cfg: AppConfig, work_dir: Path, task_id: str, requests: set[ModelRequest]) -> bool:
+    """Whether the task, or an unfinished member of its joint unit, stores one of these requests."""
+    data = _status(cfg, work_dir, task_id)
+    overrides = [data.get("model_override")]
+    unit_model = data.get("unit_model")
+    members = unit_model.get("members") if isinstance(unit_model, dict) else None
+    if isinstance(members, list):
+        overrides += [m.get("model_override") for m in members if isinstance(m, dict) and not m.get("complete")]
+    return any(_model_request(override) in requests for override in overrides)
 
 
 def task_status(cfg: AppConfig, work_dir: Path, task_id: str) -> TaskStatus:

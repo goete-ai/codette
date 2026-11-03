@@ -1,20 +1,22 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import perf_counter
 
 from .checkpoint import CheckpointStore, PersistedRunState
 from .claude_runner import agent_command_mode
-from .codex_runner import CodexRunner, ProviderExhaustedError, SessionState
+from .codex_runner import CodexRunner, ProviderExhaustedError, SessionState, _wait_for_capacity_retry
 from .event_log import EventLogger
 from .guardrails import enforce_commit_scope
 from .common import CodetteError, StopAfterTurn, StopController
 from .config import AppConfig
 from .parsing import answer_text, answer_token, format_prompt
 from .refusal_fallback import run_turn
-from .queuetie import task_config, task_status, workable_blocker
+from .model_availability import UnavailableRequest, exclude_arguments, selection_note, unavailable_requests
+from .queuetie import filtered_plan, task_config, task_needs_request, task_status, workable_blocker
 from .tracker import next_todo_task_id, parse_tracker_snapshot, reconcile_task_move
 from .ui import err, out
 
@@ -284,6 +286,11 @@ def _start_task(loop_state: LoopState, task_id: str) -> None:
     loop_state.work_turn_count = 1
 
 
+# Rechecks while every ready task needs a model no account can run: at the reset, and at least this often.
+_MODEL_WAIT_MIN_SECONDS = 60.0
+_MODEL_WAIT_MAX_SECONDS = 30 * 60.0
+
+
 def _blocker_to_switch_to(cfg: AppConfig, work_dir: Path, task_id: str, loop_state: LoopState) -> str | None:
     """With queuetie, the blocker of an unfinished task to work on first; None keeps working on the task."""
     if not (cfg.queuetie.enabled and cfg.queuetie.switch_to_blockers):
@@ -307,6 +314,51 @@ def _blocker_to_switch_to(cfg: AppConfig, work_dir: Path, task_id: str, loop_sta
             f"Task {task_id} is blocked by {blocker}, which is already waiting on it; fix the cycle in queuetie"
         )
     return blocker
+
+
+def _selection_needs_avoided_model(
+    cfg: AppConfig, work_dir: Path, task_id: str | None, avoid: list[UnavailableRequest]
+) -> bool:
+    """Whether a reply cannot be used. no_task never can: other work was ready when the note was written."""
+    if task_id is None:
+        return True
+    try:
+        return task_needs_request(cfg, work_dir, task_id, {row.request for row in avoid})
+    except CodetteError as exc:
+        err(f"Could not check the model request of task {task_id}: {exc}", level="warning")
+        return False
+
+
+def _models_to_avoid(
+    cfg: AppConfig, work_dir: Path, stop_controller: StopController
+) -> list[UnavailableRequest] | None:
+    """Before asking the agent to select: the model requests it must avoid.
+
+    None means nothing else can run, and the wait for capacity has passed; check again. Any failure to find
+    out leaves selection unconstrained, and the turn itself still waits for capacity.
+    """
+    if not (cfg.queuetie.enabled and cfg.queuetie.exclude_unavailable_models):
+        return []
+    try:
+        unavailable = unavailable_requests(cfg, work_dir)
+        if not unavailable:
+            return []
+        plan = filtered_plan(cfg, work_dir, exclude_arguments(unavailable))
+    except CodetteError as exc:
+        err(f"Could not check model availability before task selection: {exc}", level="warning")
+        return []
+    if plan.task_id is not None:
+        return unavailable
+    if not plan.excluded_units:
+        return []
+    resets = [row.resets_at for row in unavailable if row.resets_at is not None]
+    delay = _MODEL_WAIT_MAX_SECONDS
+    if resets:
+        delay = max(_MODEL_WAIT_MIN_SECONDS, min(delay, min(resets) - time.time() + _MODEL_WAIT_MIN_SECONDS))
+    models = ", ".join(dict.fromkeys(row.model for row in unavailable))
+    err(f"All remaining ready work needs {models}; checking again in {delay / 60:.0f} minutes.", level="warning")
+    _wait_for_capacity_retry(delay, stop_controller)
+    return None
 
 
 def _resume_suspended(cfg: AppConfig, work_dir: Path, loop_state: LoopState) -> bool:
@@ -522,6 +574,7 @@ def run_loop(
 ) -> int:
     default_cfg = cfg
     configured_task_id: str | None = None
+    rejected_selection: str | None = None
     current = loop_state or LoopState()
     if current.phase not in VALID_PHASES:
         raise CodetteError(f"Invalid checkpoint phase: {current.phase!r}")
@@ -553,13 +606,17 @@ def run_loop(
                 if _resume_suspended(cfg, work_dir, current):
                     _save_checkpoint(checkpoint_store, current, state)
                     continue
+                avoid = _models_to_avoid(cfg, work_dir, stop_controller)
+                if avoid is None:
+                    continue
+                note = selection_note(avoid, rejected_selection) if avoid else ""
                 derive_response = _run_turn_logged(
                     cfg,
                     work_dir,
                     state,
                     stop_controller,
                     runner,
-                    prompt=format_prompt(cfg.prompts.derive_task_id),
+                    prompt=format_prompt(cfg.prompts.derive_task_id) + note,
                     prompt_type=PHASE_DERIVE,
                     task_id=None,
                     phase=current.phase,
@@ -602,12 +659,22 @@ def run_loop(
                         level="warning",
                     )
 
+                if task_id is not None and (not task_id or any(char.isspace() for char in task_id)):
+                    # Typically the agent explaining why it could not select a task; never start it as one.
+                    raise CodetteError(f"Task selection did not return a task ID: {task_id[:1000]!r}")
+                if avoid and _selection_needs_avoided_model(cfg, work_dir, task_id, avoid):
+                    answer = task_id or "no_task"
+                    if rejected_selection is None:
+                        err(f"Task selection chose {answer}, which cannot run now; asking again.", level="warning")
+                        rejected_selection = answer
+                        continue
+                    if task_id is None:
+                        raise CodetteError("Task selection reported no_task while work it was told to avoid remains")
+                    err(f"Task selection chose {answer} again; it will wait for capacity.", level="warning")
+                rejected_selection = None
                 if task_id is None:
                     out("No remaining TODO tasks reported by Codex; stopping.", level="muted")
                     break
-                if not task_id or any(char.isspace() for char in task_id):
-                    # Typically the agent explaining why it could not select a task; never start it as one.
-                    raise CodetteError(f"Task selection did not return a task ID: {task_id[:1000]!r}")
 
                 blocker = _blocker_to_switch_to(cfg, work_dir, task_id, current)
                 if blocker is not None:

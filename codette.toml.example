@@ -9,6 +9,8 @@ binary = "queuetie"
 # When the agent says a task is not done and queuetie reports unfinished blockers, set the task
 # aside, work on a ready blocker first (after prompts.switch_task), and return to it once unblocked.
 switch_to_blockers = true
+# With managed accounts, steer task selection away from models no account has capacity for.
+exclude_unavailable_models = true
 
 [codex]
 # Path to codex CLI binary

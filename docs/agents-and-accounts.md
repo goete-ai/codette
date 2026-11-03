@@ -172,6 +172,31 @@ pending work), Codette starts the blocker instead, and the selected task comes u
 selection. A blocker that is already waiting on the task (a dependency cycle) fails the task. Set
 `switch_to_blockers = false` under `[queuetie]` to always send `keep_going`.
 
+### Working around unavailable models
+
+A task can request a model that no account has capacity for, such as when every account's weekly
+Fable window is used up. With queuetie and managed accounts (`--best-account`, `--account-name` or
+`--best-provider`), Codette checks before each task selection, so the run moves on to work it can do
+instead of stalling on the top recommendation:
+
+1. It lists the pending tasks' model requests with `queuetie status --has-model`, resolves each to the
+   model it would run on, and asks the account helper about that model. With `--best-provider`, a
+   request counts as unavailable only if neither provider can run it.
+2. If everything can run, the selection prompt is unchanged. Otherwise Codette adds a note naming the
+   models and when they should return, with the exact `--exclude-model` arguments for `queuetie plan`.
+   A task that needs one of these models is never downgraded; it waits, and returns to the
+   recommendations once capacity does.
+3. If `plan --id` with those arguments has nothing to offer, all remaining work needs those models.
+   Codette waits without calling the agent, rechecking at the reset and at least every 30 minutes.
+4. If the agent still picks a task that needs one of those models, or says `no_task`, Codette asks once
+   more. A second such task is started and waits for capacity as usual; a second `no_task` stops the run.
+
+Selection itself runs on the configured model. Capacity that runs out after selection, or during a task,
+is handled by the usual wait. So are tasks Codette starts itself, such as a blocker. Projects that select
+with `queuetie next`, which refuses to skip ahead, keep waiting for the model of their next task. If the
+check fails, including on a queuetie too old for `--exclude-model`, Codette warns and selects as if every
+model were available. Set `exclude_unavailable_models = false` under `[queuetie]` to turn this off.
+
 ## Account selection
 
 ```bash

@@ -95,7 +95,8 @@ Common options:
 | `src/codette/claude_runner.py` | Claude Code runner |
 | `src/codette/account_selection.py`, `provider_selection.py` | Account helpers and `--best-provider` |
 | `src/codette/refusal_fallback.py` | Handling of safeguard refusals |
-| `src/codette/queuetie.py` | Per-task model overrides from queuetie |
+| `src/codette/queuetie.py` | Queuetie queries: per-task model overrides, blockers, filtered plans |
+| `src/codette/model_availability.py` | Which model requests no account can run, and the note added to task selection |
 | `src/codette/checkpoint.py`, `event_log.py` | Checkpoint file and event log |
 | `src/codette/parsing.py`, `tracker.py`, `guardrails.py` | Reply parsing, TODO/DONE parsing, commit-scope checks |
 | `src/codette/ui.py` | Terminal output |
