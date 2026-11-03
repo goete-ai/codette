@@ -119,7 +119,7 @@ enabled = false
 binary = "queuetie" # executable on PATH, or an absolute launcher path
 ```
 
-Set `enabled = true` to query `queuetie status --root WORK_DIR --json -- TASK_ID`
+Set `enabled = true` to query `queuetie status --json -- TASK_ID`
 after task selection, before its first Codex turn. The selected task's settings apply to its
 work, completion, and associated series turns. Task selection uses the normal Codette config.
 The query runs once per selected task, again when resuming a checkpoint, and after each "not done"

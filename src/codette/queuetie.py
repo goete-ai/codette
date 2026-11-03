@@ -52,7 +52,8 @@ class TaskStatus:
 
 
 def _status(cfg: AppConfig, work_dir: Path, task_id: str) -> dict[str, Any]:
-    command = [cfg.queuetie.binary, "status", "--root", str(work_dir.resolve()), "--json", "--", task_id]
+    # Queuetie finds the project from the working directory; a project's launcher may refuse --root.
+    command = [cfg.queuetie.binary, "status", "--json", "--", task_id]
     try:
         result = subprocess.run(command, cwd=work_dir, capture_output=True, text=True, check=False, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as exc:

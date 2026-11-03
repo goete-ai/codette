@@ -46,6 +46,22 @@ class QueuetieTests(unittest.TestCase):
             self.assertIs(task_config(cfg, Path.cwd(), "T1"), cfg)
         query.assert_not_called()
 
+    def test_runs_in_the_work_dir_through_a_launcher_that_refuses_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work_dir = Path(tmp).resolve()
+            launcher = work_dir / "tools" / "queuetie"
+            launcher.parent.mkdir()
+            launcher.write_text(
+                "#!/bin/sh\n"
+                'for arg in "$@"; do [ "$arg" = --root ] && { echo "omit --root" >&2; exit 2; }; done\n'
+                f'[ "$PWD" = "{work_dir}" ] || {{ echo "wrong directory: $PWD" >&2; exit 3; }}\n'
+                """echo '{"schema_version": 1, "ok": true, "data": {"model_override": null}}'\n"""
+            )
+            launcher.chmod(0o755)
+            cfg = self.config()
+            cfg.queuetie.binary = "./tools/queuetie"
+            self.assertIs(task_config(cfg, work_dir, "T1"), cfg)
+
     def test_override_and_default_fallback(self):
         cfg = self.config()
         with patch(
@@ -59,7 +75,7 @@ class QueuetieTests(unittest.TestCase):
             self.assertIs(task_config(cfg, Path.cwd(), "T2"), cfg)
         self.assertEqual(
             query.call_args_list[0].args[0],
-            ["/tools/queuetie", "status", "--root", str(Path.cwd()), "--json", "--", "T1"],
+            ["/tools/queuetie", "status", "--json", "--", "T1"],
         )
         cmd = build_codex_command(selected.codex, Path.cwd(), "prompt", SessionState(), Path("out"))
         self.assertIn("gpt-6-astra", cmd)
