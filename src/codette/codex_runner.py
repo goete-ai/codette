@@ -22,7 +22,7 @@ from .account_selection import (
     resolve_codex_account,
 )
 from . import codex_app_server
-from .common import CodetteError, StopAfterTurn, StopController
+from .common import CodetteError, StopAfterTurn, StopController, agent_process
 from .config import AgentConfig, CodexConfig
 from .parsing import parse_codex_json_event
 from .ui import current_ui, err
@@ -678,10 +678,11 @@ def _is_work_item_event(line: str) -> bool:
     return not (isinstance(item, dict) and item.get("type") == "error")
 
 
-def _wait_for_capacity_retry(delay: float, stop_controller: StopController) -> None:
+def _wait_for_capacity_retry(delay: float, stop_controller: StopController, *, between_tasks: bool = False) -> None:
+    """Sleep, stopping on a request to stop after the turn; between tasks, also on one to stop after the task."""
     deadline = time.monotonic() + delay
     while True:
-        if stop_controller.requested:
+        if stop_controller.requested or (between_tasks and stop_controller.task_end_requested):
             raise StopAfterTurn("Stop requested by user")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -1204,7 +1205,7 @@ class SubprocessCodexRunner:
             emit_streamed_agent_message(message, state, stream_messages)
 
         try:
-            with subprocess.Popen(
+            with agent_process(
                 cmd,
                 cwd=str(work_dir),
                 stdout=subprocess.PIPE,

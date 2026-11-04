@@ -67,7 +67,15 @@ def _query(
     # Queuetie finds the project from the working directory; a project's launcher may refuse --root.
     command = [cfg.queuetie.binary, verb, "--json", *arguments]
     try:
-        result = subprocess.run(command, cwd=work_dir, capture_output=True, text=True, check=False, timeout=timeout)
+        result = subprocess.run(
+            command,
+            cwd=work_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+            start_new_session=True,  # A Ctrl-C meant for Codette must not fail this query.
+        )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise CodetteError(f"Could not query queuetie for {subject}: {exc}") from exc
     if result.returncode not in ok_codes:

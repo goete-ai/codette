@@ -110,7 +110,7 @@ Enable tracker backup parsing/reconciliation:
 - Set `codex.output_mode = "text"` to stream assistant messages live; tool calls and their output are not echoed.
 - Set `codex.output_mode = "json"` to suppress live assistant messages while retaining machine-parsed execution.
 - Inline file-diff observation is currently disabled.
-- Press `Ctrl-C` once to stop after the current turn completes (or before the next turn starts if idle between turns); press `Ctrl-C` again to stop immediately.
+- `Ctrl-C` escalates. Press it once to stop at the end of the task, after its work is committed (or before the next task starts if between tasks), again to stop after the current turn (or at once if waiting between turns, such as for capacity), and a third time to stop immediately, which also ends the running agent. The agent runs in its own session, so the first two let its turn finish.
   On any exit, Codette prints the session id and a command that resumes the session interactively with
   the same account and settings, so you can talk to the agent and then rerun Codette to continue (see
   [Stopping and resuming](agents-and-accounts.md#stopping-and-resuming)).

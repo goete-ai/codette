@@ -357,7 +357,7 @@ def _models_to_avoid(
         delay = max(_MODEL_WAIT_MIN_SECONDS, min(delay, min(resets) - time.time() + _MODEL_WAIT_MIN_SECONDS))
     models = ", ".join(dict.fromkeys(row.model for row in unavailable))
     err(f"All remaining ready work needs {models}; checking again in {delay / 60:.0f} minutes.", level="warning")
-    _wait_for_capacity_retry(delay, stop_controller)
+    _wait_for_capacity_retry(delay, stop_controller, between_tasks=True)
     return None
 
 
@@ -600,6 +600,11 @@ def run_loop(
 
             _save_checkpoint(checkpoint_store, current, state)
 
+            # After a commit, also before a series follow-up, which the next run picks up from the checkpoint.
+            if stop_controller.task_end_requested and current.phase in {PHASE_DERIVE, PHASE_SERIES_BOUNDARY}:
+                out("Stopping at the end of the task.", level="warning")
+                return 130
+
             if current.phase == PHASE_DERIVE:
                 cfg = default_cfg
                 configured_task_id = None
@@ -675,6 +680,9 @@ def run_loop(
                 if task_id is None:
                     out("No remaining TODO tasks reported by Codex; stopping.", level="muted")
                     break
+                if stop_controller.task_end_requested:
+                    # Asked to stop during selection: leave the next run to select again rather than start this.
+                    continue
 
                 blocker = _blocker_to_switch_to(cfg, work_dir, task_id, current)
                 if blocker is not None:

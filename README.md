@@ -32,7 +32,7 @@ derive next task ─▶ initial prompt ─▶ "done?" ──n──▶ keep goin
 3. **Finish.** The agent moves the task to `DONE.md` and commits. Codette first checks that every
    staged file is inside the work directory.
 4. **Repeat** until no tasks remain, `--max-tasks` is reached, or you press Ctrl-C (once to stop after
-   the current turn, twice to stop at once).
+   the current task is committed, twice to stop after the current turn, three times to stop at once).
 
 Along the way, Codette:
 

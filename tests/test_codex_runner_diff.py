@@ -34,6 +34,7 @@ class _FakePopen:
         text: bool,  # noqa: ARG002
         bufsize: int,  # noqa: ARG002
         env: dict[str, str],
+        start_new_session: bool = False,  # noqa: ARG002
     ) -> None:
         self._cmd = list(cmd)
         self._cwd = Path(cwd)

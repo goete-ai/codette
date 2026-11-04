@@ -22,6 +22,7 @@ def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
         text=True,
         capture_output=True,
         check=False,
+        start_new_session=True,  # A Ctrl-C meant for Codette must not fail this check.
     )
 
 

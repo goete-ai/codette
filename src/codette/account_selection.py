@@ -77,6 +77,7 @@ def _run_account_helper(
             capture_output=True,
             text=True,
             env=environment,
+            start_new_session=True,  # A Ctrl-C meant for Codette must not fail this query.
         )
     except OSError as exc:
         raise CodetteError(f"Could not run {label} account helper {helper}: {exc}") from exc
@@ -204,7 +205,12 @@ def account_statuses(
     environment[binary_env] = binary
     try:
         process = subprocess.run(
-            [str(helper), *helper_args], check=False, capture_output=True, text=True, env=environment
+            [str(helper), *helper_args],
+            check=False,
+            capture_output=True,
+            text=True,
+            env=environment,
+            start_new_session=True,  # A Ctrl-C meant for Codette must not fail this query.
         )
     except OSError as exc:
         raise CodetteError(f"Could not run {label} account helper {helper}: {exc}") from exc

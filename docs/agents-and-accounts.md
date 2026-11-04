@@ -17,7 +17,7 @@ resumes or starts the session there, and runs the turn with `turn/start`. Becaus
 then clients of the same daemon, you can open the session in Codex on the same account (`account run NAME --
 resume SESSION`, as printed when Codette stops) while Codette runs, and watch or steer it. If the session
 already has a turn running when Codette gets to it, for example one you started from the TUI, Codette waits
-for that turn to finish before starting its own. Interrupting Codette immediately (a second Ctrl-C) also
+for that turn to finish before starting its own. Interrupting Codette immediately (a third Ctrl-C) also
 interrupts its turn in the daemon, which would otherwise keep running. A turn interrupted from elsewhere stops
 the run. Failures are classified by the daemon's error codes: `usageLimitExceeded` is a usage limit;
 overload, server, rate-limit and connection errors retry as transient errors.

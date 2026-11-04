@@ -37,7 +37,7 @@ from .codex_runner import (
     save_failure_output,
     summarize_failure_output,
 )
-from .common import CodetteError, StopAfterTurn, StopController
+from .common import CodetteError, StopAfterTurn, StopController, agent_process
 from .config import AgentConfig, AppConfig, ClaudeConfig
 from .ui import err, out
 
@@ -456,7 +456,7 @@ class SubprocessClaudeRunner:
         refusal: dict | None = None
         progressed = False
 
-        with subprocess.Popen(
+        with agent_process(
             cmd,
             cwd=str(work_dir),
             stdin=subprocess.PIPE,

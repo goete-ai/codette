@@ -207,7 +207,7 @@ class SelectionTests(unittest.TestCase):
         fake = FakeQueuetie(plan=None)
         calls = []
 
-        def stop_after_two(delay, stop_controller):
+        def stop_after_two(delay, stop_controller, **kwargs):
             calls.append(delay)
             if len(calls) == 2:
                 raise StopAfterTurn("Stop requested by user")
@@ -238,7 +238,7 @@ class SelectionTests(unittest.TestCase):
         fake = FakeQueuetie(plan=None)
         replies = []
 
-        def stop(delay, stop_controller):
+        def stop(delay, stop_controller, **kwargs):
             replies.append(delay)
             raise StopAfterTurn("Stop requested by user")
 
