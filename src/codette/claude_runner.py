@@ -28,6 +28,7 @@ from .codex_runner import (
     SubprocessCodexRunner,
     CAPACITY_BACKOFF_INITIAL_SECONDS,
     _ModelCapacityError,
+    _report_model,
     _wait_for_capacity_retry,
     capacity_retry_delay,
     codex_command_mode,
@@ -480,6 +481,8 @@ class SubprocessClaudeRunner:
                     continue
                 if event.get("session_id"):
                     session_id = str(event["session_id"])
+                if event.get("type") == "system" and event.get("subtype") == "init" and event.get("model"):
+                    _report_model(state, "Claude", str(event["model"]))
                 if event.get("type") == "assistant" and event.get("error"):
                     error_code = str(event["error"])
                 elif event.get("type") in {"assistant", "user"}:

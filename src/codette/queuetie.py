@@ -9,18 +9,12 @@ from typing import Any
 
 from .common import CodetteError
 from .config import AppConfig
+from .model_families import equivalent
 
 EFFORT_KEYS = {"codex": "model_reasoning_effort", "claude": "effort"}
 
 # Listing a large tracker's requests or planning over it can take far longer than one task's status.
 _SLOW_QUERY_SECONDS = 300
-
-# Equivalent models across backends, used when a task's override names the other provider.
-CODEX_TO_CLAUDE_MODELS = {
-    "gpt-6.1-sol": "claude-opus-5-5",
-    "gpt-6-astra": "claude-fable-5-1",
-}
-CLAUDE_TO_CODEX_MODELS = {claude: codex for codex, claude in CODEX_TO_CLAUDE_MODELS.items()}
 
 # Effort levels without a counterpart on the other backend; unlisted levels carry over unchanged.
 CODEX_TO_CLAUDE_EFFORTS = {"none": "low", "minimal": "low"}
@@ -28,17 +22,16 @@ CLAUDE_TO_CODEX_EFFORTS: dict[str, str] = {}
 
 
 def _translate(settings: dict[str, str], provider: str, backend: str, task_id: str) -> dict[str, str]:
-    to_claude = backend == "claude"
-    models = CODEX_TO_CLAUDE_MODELS if to_claude else CLAUDE_TO_CODEX_MODELS
-    efforts = CODEX_TO_CLAUDE_EFFORTS if to_claude else CLAUDE_TO_CODEX_EFFORTS
+    efforts = CODEX_TO_CLAUDE_EFFORTS if backend == "claude" else CLAUDE_TO_CODEX_EFFORTS
     translated = {}
     if "model" in settings:
         model = settings["model"]
-        if model not in models:
+        target = equivalent(provider, model, backend)
+        if target is None:
             raise CodetteError(
                 f"Queuetie task {task_id!r}: no {backend} equivalent for {provider} model {model!r}"
             )
-        translated["model"] = models[model]
+        translated["model"] = target
     effort = settings.get(EFFORT_KEYS[provider])
     if effort is not None:
         translated[EFFORT_KEYS[backend]] = efforts.get(effort, effort)

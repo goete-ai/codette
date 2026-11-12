@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Protocol
 
+from .model_families import resolve_codex_model
 from .account_selection import (
     AccountHomeCache,
     AccountResolution,
@@ -25,7 +26,7 @@ from . import codex_app_server
 from .common import CodetteError, StopAfterTurn, StopController, agent_process
 from .config import AgentConfig, CodexConfig
 from .parsing import parse_codex_json_event
-from .ui import current_ui, err
+from .ui import current_ui, err, out
 
 _SNAPSHOT_MAX_FILE_BYTES = 256 * 1024
 _SNAPSHOT_MAX_TOTAL_BYTES = 64 * 1024 * 1024
@@ -75,6 +76,8 @@ class SessionState:
     # Claude model to request when the config names none, so a turn retried on a fallback model does not
     # leave the session on it.
     claude_model_pin: str | None = None
+    # The model each backend last reported running, to say when it changes, such as when an alias moves on.
+    reported_models: dict[str, str] = field(default_factory=dict)
     # Config of the backend's latest turn (after any per-task override), for the interactive resume command.
     agent_config: AgentConfig | None = None
     # (provider, account, model) triples found unable to use that model this run, such as an account whose
@@ -311,6 +314,13 @@ def codex_session_selector(codex: CodexConfig, state: SessionState) -> tuple[boo
     return use_resume, session_selector
 
 
+def _report_model(state: SessionState, backend: str, model: str) -> None:
+    """Say which model a backend runs, the first time and whenever it changes."""
+    if state.reported_models.get(backend) != model:
+        state.reported_models[backend] = model
+        out(f"{backend} model: {model}", level="muted")
+
+
 def build_codex_command(
     codex: CodexConfig, work_dir: Path, prompt: str, state: SessionState, output_last_message_path: Path
 ) -> list[str]:
@@ -321,8 +331,10 @@ def build_codex_command(
         cmd.extend(["resume", "--json"])
     else:
         cmd.extend(["-C", str(work_dir), "--json"])
-    if codex.model:
-        cmd.extend(["--model", codex.model])
+    model = resolve_codex_model(codex.binary, codex.model)
+    if model:
+        _report_model(state, "Codex", model)
+        cmd.extend(["--model", model])
     if codex.model_reasoning_effort:
         cmd.extend(["-c", f'model_reasoning_effort="{codex.model_reasoning_effort}"'])
     if codex.skip_git_repo_check:
@@ -714,7 +726,7 @@ def _parse_config_value(raw: str) -> object:
 def _server_session_params(codex: CodexConfig, work_dir: Path) -> tuple[dict[str, object], dict[str, object]]:
     """thread/start and thread/resume parameters, and per-turn overrides, equivalent to the exec command line."""
     config: dict[str, object] = {}
-    model = codex.model
+    model = resolve_codex_model(codex.binary, codex.model)
     service_tier: object = None
     args = list(codex.extra_args)
     while args:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+from .model_families import same_model
 from .claude_runner import ModelRefusalError
 from .codex_runner import CodexRunner, ProviderExhaustedError, SessionState
 from .common import CodetteError, StopController
@@ -115,6 +116,8 @@ def _run_on_codex(
 
 def _models_after(ladder: list[str], refused: str | None) -> list[str]:
     """The fallback models after the refused one, or all of them if it is not listed."""
-    names = [model.removesuffix("[1m]") for model in ladder]
-    refused_name = (refused or "").removesuffix("[1m]")
-    return ladder[names.index(refused_name) + 1 :] if refused_name in names else list(ladder)
+    # A listed alias such as `fable` matches the version Claude Code reports refusing.
+    for index, model in enumerate(ladder):
+        if refused and same_model("claude", model, refused):
+            return ladder[index + 1 :]
+    return list(ladder)

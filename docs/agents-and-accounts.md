@@ -133,11 +133,23 @@ with a JSON-encoded spec containing `model` and/or `model_reasoning_effort`, for
 {"provider": "codex", "spec": "{\"model\":\"gpt-6-astra\",\"model_reasoning_effort\":\"max\"}"}
 ```
 
-An override for the other provider is translated to the active backend. With the Claude backend,
-`gpt-6.1-sol` runs as `claude-opus-5-5` and `gpt-6-astra` as `claude-fable-5-1` (and the reverse
-with the Codex backend). Effort levels carry over unchanged, except Codex `none`/`minimal` become
-Claude `low`. A model with no listed equivalent is an error; the tables live in
-`src/codette/queuetie.py`.
+A request can name a model family instead of a version, such as `{"model":"astra"}`, to mean that
+family's latest model. Claude Code resolves its own aliases (`fable`, `opus`, `sonnet`, `haiku`);
+for a Codex family (`astra`, `sol`, `terra`, `luna`), Codette picks the newest model of that family
+that `codex debug models` lists, so `astra` currently runs `gpt-6-astra`. `codex.model` and
+`claude.model` accept family names too.
+
+An override for the other provider is translated to the active backend as the equivalent family's
+latest model, since versions do not correspond: astra and Fable, sol and Opus, terra and Sonnet,
+luna and Haiku. So with the Claude backend both `gpt-6-astra` and `astra` run as `fable`, and with
+the Codex backend `claude-opus-5-5` runs as the latest sol. A request for the backend's own
+provider runs exactly what it names. Effort levels carry over unchanged, except Codex
+`none`/`minimal` become Claude `low`. A model outside these families has no equivalent and is an
+error; the table lives in `src/codette/model_families.py`.
+
+Because a family's latest model depends on the installed CLI, Codette prints the model each backend
+actually runs (`Claude model: claude-fable-5-2`), first and whenever it changes. Entries in
+`claude.refusal_fallback` can be aliases too: `fable` matches whichever Fable version refused.
 
 A null override uses the configured `codex.model` and `codex.model_reasoning_effort`.
 Omitted fields retain their configured defaults. Overrides never modify the defaults for later

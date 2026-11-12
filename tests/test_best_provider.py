@@ -566,7 +566,7 @@ class ConfigTests(unittest.TestCase):
         with patch("codette.queuetie.subprocess.run", return_value=queuetie_reply(override)):
             selected = task_config(cfg, Path.cwd(), "T1")
         self.assertEqual((selected.codex.model, selected.codex.model_reasoning_effort), ("gpt-6-astra", "max"))
-        self.assertEqual((selected.claude.model, selected.claude.effort), ("claude-fable-5-1", "max"))
+        self.assertEqual((selected.claude.model, selected.claude.effort), ("fable", "max"))
 
 
 class LoopTests(unittest.TestCase):

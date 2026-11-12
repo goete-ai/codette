@@ -10,7 +10,8 @@ from pathlib import Path
 
 from .account_selection import account_statuses
 from .config import AppConfig
-from .queuetie import CLAUDE_TO_CODEX_MODELS, CODEX_TO_CLAUDE_MODELS, ModelRequest, pending_model_requests
+from .model_families import equivalent
+from .queuetie import ModelRequest, pending_model_requests
 
 
 @dataclass(frozen=True)
@@ -36,9 +37,7 @@ def _resolved_model(request: ModelRequest, backend: str) -> str | None:
     except ValueError:
         return None
     model = settings.get("model") if isinstance(settings, dict) else None
-    if not isinstance(model, str) or request.provider == backend:
-        return model if isinstance(model, str) else None
-    return (CODEX_TO_CLAUDE_MODELS if backend == "claude" else CLAUDE_TO_CODEX_MODELS).get(model)
+    return equivalent(request.provider, model, backend) if isinstance(model, str) else None
 
 
 def _model_capacity(cfg: AppConfig, backend: str, model: str) -> tuple[bool, float | None]:

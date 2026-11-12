@@ -23,7 +23,7 @@ ASTRA_SPEC = '{"model":"gpt-6-astra","model_reasoning_effort":"max"}'
 ASTRA = {"provider": "codex", "spec": ASTRA_SPEC}
 SOL = {"provider": "codex", "spec": '{"model":"gpt-6.1-sol"}'}
 EFFORT_ONLY = {"provider": "codex", "spec": '{"model_reasoning_effort":"low"}'}
-FABLE = "claude-fable-5-1"
+FABLE = "fable"
 RESET = 1793811599
 
 
@@ -82,7 +82,7 @@ class UnavailableRequestsTests(unittest.TestCase):
             return unavailable_requests(cfg, Path.cwd()), query, accounts
 
     def test_a_request_resolves_to_the_model_it_would_run_on(self):
-        unavailable, _, accounts = self.query(config(), statuses("claude-opus-5-5"))
+        unavailable, _, accounts = self.query(config(), statuses("opus"))
         self.assertEqual(
             unavailable, [UnavailableRequest(ModelRequest("codex", ASTRA_SPEC), FABLE, float(RESET))]
         )
@@ -171,7 +171,7 @@ class SelectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, patch(
             "codette.queuetie.subprocess.run", side_effect=fake
         ), patch(
-            "codette.model_availability.account_statuses", side_effect=helper or statuses("claude-opus-5-5")
+            "codette.model_availability.account_statuses", side_effect=helper or statuses("opus")
         ), redirect_stdout(io.StringIO()) as output, patch("codette.task_engine.err") as warn, patch(
             "codette.task_engine._wait_for_capacity_retry"
         ) as wait:

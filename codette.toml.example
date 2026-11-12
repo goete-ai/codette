@@ -15,7 +15,7 @@ exclude_unavailable_models = true
 [codex]
 # Path to codex CLI binary
 binary = "codex"
-# Optional model override
+# Optional model override: a model, or a family (astra, sol, terra, luna) for its newest model.
 model = "gpt-5.6-sol"
 # Optional reasoning effort override passed as:
 # `-c model_reasoning_effort="<value>"`
@@ -55,7 +55,8 @@ resume_last_session = false
 # Used when `backend = "claude"` (or `--backend claude`). Each turn runs
 # `claude -p --output-format stream-json --verbose` with the prompt on stdin.
 binary = "claude"
-# Optional model alias or full name, e.g. "opus", "sonnet", "claude-opus-5-5".
+# Optional model alias for the latest of a family, e.g. "fable", "opus", "sonnet", or a full name such as
+# "claude-opus-5-5".
 # model = "opus"
 # Optional effort level passed as `--effort`: low, medium, high, xhigh, max.
 # effort = "high"

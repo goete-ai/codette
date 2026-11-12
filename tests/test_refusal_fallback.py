@@ -225,7 +225,7 @@ class ConfigTests(unittest.TestCase):
         override = {"provider": "codex", "spec": '{"model":"gpt-6-astra","model_reasoning_effort":"max"}'}
         with patch("codette.queuetie.subprocess.run", return_value=queuetie_reply(override)):
             selected = task_config(cfg, Path.cwd(), "T1")
-        self.assertEqual((selected.claude.model, selected.codex.model), ("claude-fable-5-1", "gpt-6-astra"))
+        self.assertEqual((selected.claude.model, selected.codex.model), ("fable", "gpt-6-astra"))
         self.assertNotIsInstance(make_runner(config(codex=False)), ProviderRunner)
 
 

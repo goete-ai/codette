@@ -101,13 +101,15 @@ class QueuetieTests(unittest.TestCase):
     def test_cross_provider_overrides_are_translated(self):
         for backend, override, expected in (
             ("claude", {"provider": "codex", "spec": '{"model":"gpt-6.1-sol","model_reasoning_effort":"max"}'},
-             ("claude-opus-5-5", "max")),
+             ("opus", "max")),
             ("claude", {"provider": "codex", "spec": '{"model":"gpt-6-astra","model_reasoning_effort":"minimal"}'},
-             ("claude-fable-5-1", "low")),
+             ("fable", "low")),
             ("claude", {"provider": "codex", "spec": '{"model_reasoning_effort":"high"}'}, ("default-claude", "high")),
             ("codex", {"provider": "claude", "spec": '{"model":"claude-opus-5-5","effort":"xhigh"}'},
-             ("gpt-6.1-sol", "xhigh")),
-            ("codex", {"provider": "claude", "spec": '{"model":"claude-fable-5-1"}'}, ("gpt-6-astra", "low")),
+             ("sol", "xhigh")),
+            ("codex", {"provider": "claude", "spec": '{"model":"claude-fable-5-1"}'}, ("astra", "low")),
+            ("claude", {"provider": "codex", "spec": '{"model":"astra"}'}, ("fable", "medium")),
+            ("codex", {"provider": "claude", "spec": '{"model":"fable"}'}, ("astra", "low")),
         ):
             cfg = self.config()
             cfg.backend = backend
