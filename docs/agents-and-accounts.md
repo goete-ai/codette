@@ -90,6 +90,14 @@ rotated. With `claude.usage_limit_retry = false`, Codette still rotates accounts
 waiting. Each account's own `settings.json` supplies the default model and effort, so set `claude.model`
 and `claude.effort` to keep them the same across accounts.
 
+A failed login (the CLI's `authentication_failed` error, HTTP 401, or messages such as `Failed to
+authenticate: this login reached its time limit` or `Run claude auth login`) never stops the run. With
+`--best-account`, Codette skips that account for 30 minutes, then tries it again in case it was signed
+back in, and retries the turn on the next account right away; with `--best-provider` it hands over to
+provider selection, which also ignores the account for those 30 minutes. If every account is signed out,
+the usual no-usable-account wait applies. A named account or the default login has nothing to rotate to,
+so Codette retries the turn every 5 minutes until the account is signed in again.
+
 ## Safeguard refusals
 
 ```toml

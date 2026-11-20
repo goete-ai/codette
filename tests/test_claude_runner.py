@@ -28,7 +28,13 @@ from codette.claude_runner import (
     make_runner,
 )
 from codette.cli import apply_cli_overrides, parse_args
-from codette.codex_runner import MockCodexRunner, SessionState, SubprocessCodexRunner
+from codette.codex_runner import (
+    MockCodexRunner,
+    ProviderExhaustedError,
+    SessionState,
+    SubprocessCodexRunner,
+    excluded_accounts,
+)
 from codette.common import CodetteError, StopAfterTurn, StopController
 from codette.config import ClaudeConfig, load_config
 from codette.queuetie import task_config
@@ -210,6 +216,13 @@ class ClaudeCommandTests(unittest.TestCase):
         self.assertEqual(claude_failure_kind("rate_limit", 429, ""), "usage")
         self.assertEqual(claude_failure_kind("model_not_found", 404, "no such model"), "other")
         self.assertEqual(claude_failure_kind(None, None, "You\u2019ve hit your session limit"), "usage")
+        self.assertEqual(claude_failure_kind("authentication_failed", 401, "Failed to authenticate."), "auth")
+        self.assertEqual(claude_failure_kind(None, 401, "OAuth access token is invalid."), "auth")
+        expired = (
+            "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth "
+            "login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs"
+        )
+        self.assertEqual(claude_failure_kind(None, None, expired), "auth")
 
     def test_parse_usage_reset_time(self) -> None:
         la = ZoneInfo("America/Los_Angeles")
@@ -355,7 +368,9 @@ class ClaudeSubprocessTests(unittest.TestCase):
                         )
                 self.assertEqual(len(fake.calls()), 1)
 
-    def account_run(self, replies: list[dict], best: list[str | None], turns: int = 1, **claude):
+    def account_run(
+        self, replies: list[dict], best: list[str | None], turns: int = 1, state: SessionState | None = None, **claude
+    ):
         """Run turns through a fake account helper with time frozen; returns (replies, waits, calls, bests, stderr)."""
         now = 1_000_000.0
         with tempfile.TemporaryDirectory() as td:
@@ -374,7 +389,7 @@ class ClaudeSubprocessTests(unittest.TestCase):
                 redirect_stderr(stderr),
             ):
                 config = ClaudeConfig(binary=str(fake.binary), sticky_session=True, **claude)
-                runner, state = SubprocessClaudeRunner(), SessionState()
+                runner, state = SubprocessClaudeRunner(), state or SessionState()
                 results = [runner.run(config, root, "p", state, StopController(), False) for _ in range(turns)]
                 calls = fake.calls()
             best_count = root / "best_count"
@@ -447,6 +462,41 @@ class ClaudeSubprocessTests(unittest.TestCase):
         self.assertEqual(len(waits), 1)
         self.assertEqual([c["account"] for c in calls], ["w", "w"])
         self.assertEqual(bests, 0)
+
+    def test_signed_out_account_is_skipped_until_its_retry_time(self) -> None:
+        expired = {
+            "error": "unknown",
+            "text": "Failed to authenticate: this login reached its time limit and cannot be renewed.",
+        }
+        state = SessionState()
+        results, waits, calls, _bests, stderr = self.account_run(
+            [expired, {"text": "ok"}], ["a", "b"], state=state, best_account=True
+        )
+        self.assertEqual(results, ["ok"])
+        self.assertEqual(waits, [])
+        self.assertEqual([c["account"] for c in calls], ["a", "b"])
+        self.assertEqual(calls[1]["argv"][calls[1]["argv"].index("--resume") + 1], "sess-0")
+        self.assertEqual(state.signed_out_accounts, {("claude", "a"): 1_000_000.0 + 30 * 60})
+        self.assertIn("Claude account a cannot sign in; skipping it for 30m", stderr)
+        config = ClaudeConfig(binary="claude", best_account=True)
+        with patch("codette.codex_runner.time.time", return_value=1_000_000.0 + 29 * 60):
+            self.assertEqual(excluded_accounts(config, state), ["a"])
+        with patch("codette.codex_runner.time.time", return_value=1_000_000.0 + 30 * 60):
+            self.assertEqual(excluded_accounts(config, state), [])
+
+    def test_signed_out_account_hands_over_to_provider_selection(self) -> None:
+        expired = {"error": "authentication_failed", "status": 401, "text": "Failed to authenticate."}
+        with self.assertRaisesRegex(ProviderExhaustedError, "Claude account a cannot sign in") as caught:
+            self.account_run([expired], ["a"], best_account=True, best_provider=True)
+        self.assertTrue(caught.exception.depleted)
+
+    def test_signed_out_without_rotation_waits_and_retries(self) -> None:
+        expired = {"error": "authentication_failed", "status": 401, "text": "Failed to authenticate."}
+        results, waits, calls, _bests, stderr = self.account_run([expired, expired, {"text": "ok"}], ["a"])
+        self.assertEqual(results, ["ok"])
+        self.assertEqual(waits, [300.0, 300.0])
+        self.assertEqual(len(calls), 3)
+        self.assertIn("Claude cannot sign in; sign in again (`claude auth login`). Retrying this turn in 5m", stderr)
 
     def test_no_usable_account_raises_when_retry_disabled(self) -> None:
         with self.assertRaisesRegex(CodetteError, "currently usable"):

@@ -83,15 +83,23 @@ class SessionState:
     # (provider, account, model) triples found unable to use that model this run, such as an account whose
     # plan does not offer it. Rotating account and provider selection skip them.
     unusable_accounts: set[tuple[str, str, str | None]] = field(default_factory=set)
+    # (provider, account) pairs whose login failed, mapped to when to try them again: someone has to sign
+    # them in again, which a run cannot notice except by trying.
+    signed_out_accounts: dict[tuple[str, str], float] = field(default_factory=dict)
 
 
 def excluded_accounts(agent: AgentConfig, state: SessionState | None) -> list[str]:
-    """Accounts rotation must not select: those excluded by config, and those found unable to use the
-    agent's model this run. Sorted."""
+    """Accounts rotation must not select: those excluded by config, those found unable to use the
+    agent's model this run, and those signed out until it is time to try them again. Sorted."""
     provider = "codex" if isinstance(agent, CodexConfig) else "claude"
     names = set(agent.exclude_accounts)
     if state is not None:
         names.update(name for p, name, model in state.unusable_accounts if p == provider and model == agent.model)
+    if state is not None and state.signed_out_accounts:
+        now = time.time()
+        names.update(
+            name for (p, name), retry_at in state.signed_out_accounts.items() if p == provider and now < retry_at
+        )
     return sorted(names)
 
 

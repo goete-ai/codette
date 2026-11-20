@@ -46,6 +46,20 @@ from .ui import err, out
 _CLAUDE_CAPACITY_ERRORS = {"overloaded", "server_error"}
 _CLAUDE_USAGE_ERRORS = {"rate_limit", "billing_error"}
 _CLAUDE_USAGE_LIMIT_MESSAGES = ("hit your session limit", "hit your limit", "usage limit")
+_CLAUDE_AUTH_ERRORS = {"authentication_failed"}
+_CLAUDE_AUTH_MESSAGES = (
+    "failed to authenticate",
+    "claude auth login",
+    "not logged in",
+    "please run /login",
+    "oauth token has expired",
+    "invalid api key",
+)
+
+# A signed-out account is skipped this long before trying it again, in case someone signed it back in;
+# without another account to rotate to, the turn is retried this often.
+SIGNED_OUT_RETRY_SECONDS = 30.0 * 60.0
+_SIGNED_OUT_POLL_SECONDS = 5.0 * 60.0
 
 # Usage-limit waits: margin past the reported reset, and backoff when no reset time is known.
 _USAGE_RESET_MARGIN_SECONDS = (30.0, 90.0)
@@ -70,6 +84,10 @@ class _ClaudeUsageLimitError(CodetteError):
         self.retryable = retryable
         # The 5-hour session window, which resets within hours, rather than a weekly one.
         self.session_limited = session_limited
+
+
+class _ClaudeAuthError(CodetteError):
+    """The account's login failed, for example because it expired; it works again once signed in again."""
 
 
 class ModelRefusalError(CodetteError):
@@ -195,11 +213,15 @@ def claude_assistant_text(event: dict) -> str | None:
 
 
 def claude_failure_kind(error_code: str | None, api_status: object, message: str) -> str:
+    if error_code in _CLAUDE_AUTH_ERRORS or api_status == 401:
+        return "auth"
     if error_code in _CLAUDE_USAGE_ERRORS or api_status == 429:
         return "usage"
     if error_code in _CLAUDE_CAPACITY_ERRORS or (isinstance(api_status, int) and api_status >= 500):
         return "capacity"
     normalized = message.lower().replace("\u2019", "'")
+    if any(fragment in normalized for fragment in _CLAUDE_AUTH_MESSAGES):
+        return "auth"
     if any(fragment in normalized for fragment in _CLAUDE_USAGE_LIMIT_MESSAGES):
         return "usage"
     if any(fragment in normalized for fragment in NETWORK_ERROR_MESSAGES):
@@ -402,6 +424,30 @@ class SubprocessClaudeRunner:
                 )
                 _wait_for_capacity_retry(delay, stop_controller)
                 backoff = CAPACITY_BACKOFF_INITIAL_SECONDS
+            except _ClaudeAuthError as exc:
+                if stop_controller.requested:
+                    raise StopAfterTurn("Stop requested by user") from exc
+                if claude.best_account and account is not None:
+                    # Rotate past it like an exhausted account, but try it again later: it is usable as
+                    # soon as someone signs it in again.
+                    self._best_account = None
+                    state.signed_out_accounts[("claude", account)] = time.time() + SIGNED_OUT_RETRY_SECONDS
+                    message = (
+                        f"Claude account {account} cannot sign in; skipping it for "
+                        f"{_format_wait(SIGNED_OUT_RETRY_SECONDS)} (sign it in again to use it). {exc}"
+                    )
+                    if claude.best_provider:
+                        raise ProviderExhaustedError("claude", message, depleted=True) from exc
+                    err(f"{message} Re-querying best and retrying this turn.", level="warning")
+                    continue
+                who = f"Claude account {account}" if account is not None else "Claude"
+                err(
+                    f"{who} cannot sign in; sign in again (`claude auth login`). Retrying this turn in "
+                    f"{_format_wait(_SIGNED_OUT_POLL_SECONDS)}. {exc}",
+                    level="warning",
+                )
+                _wait_for_capacity_retry(_SIGNED_OUT_POLL_SECONDS, stop_controller)
+                backoff = CAPACITY_BACKOFF_INITIAL_SECONDS
             except _ModelCapacityError as exc:
                 if stop_controller.requested:
                     raise StopAfterTurn("Stop requested by user") from exc
@@ -529,6 +575,8 @@ class SubprocessClaudeRunner:
             kind = claude_failure_kind(error_code, api_status, detail)
             if kind == "capacity":
                 raise _ModelCapacityError(message, progressed=progressed)
+            if kind == "auth":
+                raise _ClaudeAuthError(message)
             if kind == "usage":
                 resets_at = rejected_resets_at or parse_usage_reset_time(detail)
                 raise _ClaudeUsageLimitError(
