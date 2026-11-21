@@ -7,7 +7,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from codette.account_selection import NoAvailableAccountError, best_claude_account, resolve_codex_account
+from codette.account_selection import (
+    NoAvailableAccountError,
+    best_claude_account,
+    claude_account_command,
+    codex_account_command,
+    resolve_codex_account,
+)
 from codette.common import CodetteError
 
 
@@ -190,6 +196,27 @@ class AccountSelectionTests(unittest.TestCase):
 
         self.assertIsNone(resolution)
         run.assert_not_called()
+
+    def test_account_commands_default_to_the_bundled_helpers_then_path(self) -> None:
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CODETTE_ACCOUNT_COMMAND", None)
+            os.environ.pop("CODETTE_CLAUDE_ACCOUNT_COMMAND", None)
+            helpers = Path(td)
+            with patch("codette.account_selection.HELPERS_DIR", helpers):
+                self.assertEqual(codex_account_command(), Path("codex-account"))
+                self.assertEqual(claude_account_command(), Path("claude-account"))
+                for name in ("codex-account", "claude-account"):
+                    launcher = helpers / name / "bin" / "account"
+                    launcher.parent.mkdir(parents=True)
+                    launcher.write_text("#!/bin/sh\n")
+                self.assertEqual(codex_account_command(), helpers / "codex-account" / "bin" / "account")
+                self.assertEqual(claude_account_command(), helpers / "claude-account" / "bin" / "account")
+
+    def test_the_repository_bundles_both_helpers(self) -> None:
+        from codette.account_selection import HELPERS_DIR
+
+        for name in ("codex-account", "claude-account"):
+            self.assertTrue((HELPERS_DIR / name / "bin" / "account").is_file(), f"run git submodule update --init ({name})")
 
     def test_account_command_can_be_overridden_by_environment(self) -> None:
         with tempfile.TemporaryDirectory() as td:

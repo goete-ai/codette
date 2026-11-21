@@ -7,10 +7,10 @@ This guide gets a first Codette run working in one pass, including a real run an
 - Python 3.11+ available as `python3`.
 - Git available on `PATH`.
 - Codex CLI available (or a mock responses file for offline/test runs).
-- Optional for account selection: `codex-account`, or set `CODETTE_ACCOUNT_COMMAND`.
-- Optional for Claude account selection: `claude-account`, or set `CODETTE_CLAUDE_ACCOUNT_COMMAND`.
-- `--best-provider` needs both account helpers, with `status --json` support.
-- A working directory that contains a `TODO.md` task list.
+- For account selection (`--account-name`, `--best-account`, `--best-provider`), the account helpers in
+  `helpers/`, which are Git submodules: clone with `--recurse-submodules`, or let `run.bash` fetch them.
+  Set `CODETTE_ACCOUNT_COMMAND` or `CODETTE_CLAUDE_ACCOUNT_COMMAND` to use another copy.
+- A working directory with a task list your prompts tell the agent how to read, such as `TODO.md`.
 - Optional for integration testing: `tmux`.
 
 ## 10-Minute Quickstart

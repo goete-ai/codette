@@ -1,0 +1,6 @@
+[submodule "helpers/claude-account"]
+	path = helpers/claude-account
+	url = ../claude-account.git
+[submodule "helpers/codex-account"]
+	path = helpers/codex-account
+	url = ../codex-account.git

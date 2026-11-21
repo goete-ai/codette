@@ -34,18 +34,25 @@ class AccountResolution:
 AccountHomeCache = MutableMapping[tuple[str, str], Path]
 
 
-def codex_account_command() -> Path:
-    configured = os.environ.get(_ACCOUNT_COMMAND_ENV)
+# The account helpers are submodules of this repository; a checkout (as run.bash uses) has them here.
+HELPERS_DIR = Path(__file__).resolve().parents[2] / "helpers"
+
+
+def _account_command(environment_variable: str, helper: str) -> Path:
+    """The helper named by the environment, else the bundled submodule, else ``helper`` on PATH."""
+    configured = os.environ.get(environment_variable)
     if configured:
         return Path(configured).expanduser()
-    return Path("codex-account")
+    bundled = HELPERS_DIR / helper / "bin" / "account"
+    return bundled if bundled.is_file() else Path(helper)
+
+
+def codex_account_command() -> Path:
+    return _account_command(_ACCOUNT_COMMAND_ENV, "codex-account")
 
 
 def claude_account_command() -> Path:
-    configured = os.environ.get(_CLAUDE_ACCOUNT_COMMAND_ENV)
-    if configured:
-        return Path(configured).expanduser()
-    return Path("claude-account")
+    return _account_command(_CLAUDE_ACCOUNT_COMMAND_ENV, "claude-account")
 
 
 def _error_detail(process: subprocess.CompletedProcess[str]) -> str:

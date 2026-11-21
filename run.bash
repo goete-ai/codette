@@ -46,4 +46,14 @@ if ! run_bootstrap_step python -m pip install -e "${SCRIPT_DIR}"; then
   exit 1
 fi
 
+# The account helpers are submodules; fetch them if this checkout was cloned without them.
+if [[ -e "${SCRIPT_DIR}/.git" ]] && {
+  [[ ! -f "${SCRIPT_DIR}/helpers/codex-account/bin/account" ]] ||
+    [[ ! -f "${SCRIPT_DIR}/helpers/claude-account/bin/account" ]]
+}; then
+  if ! run_bootstrap_step git -C "${SCRIPT_DIR}" submodule update --init; then
+    echo "codette bootstrap could not fetch the account helpers (git submodule update --init)" >&2
+  fi
+fi
+
 exec codette "$@"

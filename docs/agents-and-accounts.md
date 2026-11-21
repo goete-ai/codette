@@ -71,8 +71,8 @@ the other backend is not resumed. Mock mode (`codex.mock_responses_file`) works 
 With queuetie enabled, the Claude backend accepts `provider = "claude"` with a spec containing `model`
 and/or `effort`, or a `provider = "codex"` spec translated as described below.
 
-Claude account selection uses the `claude-account` helper at `claude-account` (override
-with `CODETTE_CLAUDE_ACCOUNT_COMMAND`). With `--account-name NAME` or `--best-account`, each turn runs
+Claude account selection uses the `claude-account` helper in `helpers/claude-account` (a Git submodule;
+override with `CODETTE_CLAUDE_ACCOUNT_COMMAND`, and without either Codette runs `claude-account` from `PATH`). With `--account-name NAME` or `--best-account`, each turn runs
 `claude-account run NAME -- <claude args>`, which sets that account's `CLAUDE_CONFIG_DIR` and runs
 `claude.binary` (passed as `CLAUDE_BIN`). `--best-account` asks `claude-account best` once and keeps
 that account until it reports a usage limit (a resumed run keeps the checkpoint's account; see
@@ -259,8 +259,8 @@ When a Codex or Claude invocation fails, the error shows only its last few error
 lines), truncated, rather than the raw event stream. For errors that stop the run, the full raw output
 is saved to a temp file named in the error (`Full output: ...codette_codex_failure_*.log` or
 `codette_claude_failure_*.log`).
-Codette sets the returned directory as `CODEX_HOME` only for that Codex subprocess. Set
-`CODETTE_ACCOUNT_COMMAND` to override the helper path. Account selection flags are mutually exclusive.
+Codette sets the returned directory as `CODEX_HOME` only for that Codex subprocess. The Codex helper is
+`helpers/codex-account` (a Git submodule); set `CODETTE_ACCOUNT_COMMAND` to use another. Account selection flags are mutually exclusive.
 
 ## Stopping and resuming
 

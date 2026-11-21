@@ -48,6 +48,7 @@ Along the way, Codette:
 Requirements: Python 3.11+, Git, and the `codex` or `claude` CLI, logged in.
 
 ```bash
+git clone --recurse-submodules <this repository> && cd codette
 cp codette.toml.example codette.toml          # then review the prompts and [codex]/[claude] tables
 ./run.bash --config codette.toml --work-dir path/to/project --max-tasks 1
 ```
@@ -101,6 +102,7 @@ Common options:
 | `src/codette/ui.py` | Terminal output |
 | `src/codette/quality_gates.py` | Lint, type-check and test runner used by CI |
 | `tests/` | Unit and integration tests, including runs against temporary Git repositories |
+| `helpers/codex-account`, `helpers/claude-account` | Account helpers (Git submodules) that manage and rank accounts |
 | `run.bash` | Launcher that bootstraps `.venv` and runs `codette` |
 | `assets/icons/` | Icons |
 
