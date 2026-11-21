@@ -1,4 +1,20 @@
+# Python
 .venv/
 __pycache__/
 *.py[cod]
 *.egg-info/
+build/
+dist/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# Files Codette writes into its work directory
+.codette_checkpoint.json
+.codette_events.jsonl
+.codette_ui.log
+
+# Local configuration copied from codette.toml.example
+/codette.toml
+
+.DS_Store
