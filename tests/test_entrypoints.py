@@ -23,18 +23,6 @@ class EntrypointTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertIn("--work-dir", proc.stdout)
 
-    def test_root_shim_entrypoint_help(self) -> None:
-        root = Path(__file__).resolve().parents[1]
-        proc = subprocess.run(
-            [sys.executable, "burn_down.py", "--help"],
-            cwd=str(root),
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(proc.returncode, 0)
-        self.assertIn("--session-id", proc.stdout)
-
     def test_quality_gates_module_entrypoint_help(self) -> None:
         env = os.environ.copy()
         root = Path(__file__).resolve().parents[1]

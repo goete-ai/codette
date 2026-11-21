@@ -9,7 +9,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from codette.burn_down import main
+from codette.main import main
 
 
 class MainLoopFlowTests(unittest.TestCase):
@@ -21,7 +21,7 @@ class MainLoopFlowTests(unittest.TestCase):
             (work_dir / "TODO.md").write_text("# TODO\n")
             (work_dir / "DONE.md").write_text("# Done\n")
 
-            config_path = root / "burn_down.toml"
+            config_path = root / "codette.toml"
             config_path.write_text(
                 textwrap.dedent(
                     """
@@ -46,7 +46,7 @@ class MainLoopFlowTests(unittest.TestCase):
                 ).strip()
             )
 
-            with patch("codette.burn_down.run_loop", return_value=9) as run_loop_mock:
+            with patch("codette.main.run_loop", return_value=9) as run_loop_mock:
                 rc = main(["--config", str(config_path), "--work-dir", str(work_dir)])
 
             self.assertEqual(rc, 9)
@@ -77,7 +77,7 @@ class MainLoopFlowTests(unittest.TestCase):
                 )
             )
             log_path = root / "mock-log.jsonl"
-            config_path = root / "burn_down.toml"
+            config_path = root / "codette.toml"
             config_path.write_text(
                 textwrap.dedent(
                     f"""
@@ -141,7 +141,7 @@ class MainLoopFlowTests(unittest.TestCase):
             responses_path = root / "responses.txt"
             responses_path.write_text("no_task\n")
             log_path = root / "mock-log.jsonl"
-            config_path = root / "burn_down.toml"
+            config_path = root / "codette.toml"
             config_path.write_text(
                 textwrap.dedent(
                     """

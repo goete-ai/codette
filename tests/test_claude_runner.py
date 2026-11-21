@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 from test_support import make_config
 
-from codette.burn_down import main
+from codette.main import main
 from codette.checkpoint import CheckpointStore, PersistedRunState
 from codette.claude_runner import (
     SubprocessClaudeRunner,

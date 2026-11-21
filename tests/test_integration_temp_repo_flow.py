@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from codette.burn_down import main
+from codette.main import main
 
 
 def _has_git() -> bool:
@@ -25,7 +25,7 @@ def _write_config(
     checkpoint_path: Path,
     event_log_path: Path,
 ) -> Path:
-    config_path = root / "burn_down.toml"
+    config_path = root / "codette.toml"
     config_path.write_text(
         textwrap.dedent(
             f"""

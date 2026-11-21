@@ -17,7 +17,7 @@ dev = [
 ]
 
 [project.scripts]
-codette = "codette.burn_down:main"
+codette = "codette.main:main"
 codette-quality = "codette.quality_gates:main"
 
 [tool.setuptools]

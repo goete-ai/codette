@@ -184,7 +184,7 @@ class TmuxIntegrationTests(unittest.TestCase):
             fake_codex = root / "fake_codex"
             _write_fake_codex_binary(fake_codex, state_file)
 
-            config_path = root / "burn_down.toml"
+            config_path = root / "codette.toml"
             config_path.write_text(
                 textwrap.dedent(
                     f"""\
@@ -275,7 +275,7 @@ class TmuxIntegrationTests(unittest.TestCase):
             fake_codex = root / "fake_codex"
             _write_fake_codex_binary(fake_codex, state_file, emit_non_tool_sandwich=True)
 
-            config_path = root / "burn_down.toml"
+            config_path = root / "codette.toml"
             config_path.write_text(
                 textwrap.dedent(
                     f"""\

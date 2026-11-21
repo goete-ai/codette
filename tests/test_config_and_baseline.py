@@ -5,13 +5,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from codette.burn_down import BurnDownError, load_config
+from codette.common import CodetteError
+from codette.config import load_config
 
 
 class ConfigAndBaselineTests(unittest.TestCase):
     def test_load_config_reads_expected_values(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            cfg_path = Path(td) / "burn_down.toml"
+            cfg_path = Path(td) / "codette.toml"
             cfg_path.write_text(
                 textwrap.dedent(
                     """
@@ -97,7 +98,7 @@ class ConfigAndBaselineTests(unittest.TestCase):
 
     def test_load_config_rejects_conflicting_session_options(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            cfg_path = Path(td) / "burn_down.toml"
+            cfg_path = Path(td) / "codette.toml"
             cfg_path.write_text(
                 textwrap.dedent(
                     """
@@ -116,12 +117,12 @@ class ConfigAndBaselineTests(unittest.TestCase):
                     """
                 ).strip()
             )
-            with self.assertRaises(BurnDownError):
+            with self.assertRaises(CodetteError):
                 load_config(cfg_path)
 
     def test_load_config_rejects_invalid_ui_values(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            cfg_path = Path(td) / "burn_down.toml"
+            cfg_path = Path(td) / "codette.toml"
             cfg_path.write_text(
                 textwrap.dedent(
                     """
@@ -138,11 +139,11 @@ class ConfigAndBaselineTests(unittest.TestCase):
                     """
                 ).strip()
             )
-            with self.assertRaises(BurnDownError):
+            with self.assertRaises(CodetteError):
                 load_config(cfg_path)
 
         with tempfile.TemporaryDirectory() as td:
-            cfg_path = Path(td) / "burn_down.toml"
+            cfg_path = Path(td) / "codette.toml"
             cfg_path.write_text(
                 textwrap.dedent(
                     """
@@ -159,7 +160,7 @@ class ConfigAndBaselineTests(unittest.TestCase):
                     """
                 ).strip()
             )
-            with self.assertRaises(BurnDownError):
+            with self.assertRaises(CodetteError):
                 load_config(cfg_path)
 
 if __name__ == "__main__":

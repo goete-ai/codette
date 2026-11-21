@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Codette TODO.md items with codex exec prompts configured in TOML.
-
-This module remains the historical compatibility facade.
-"""
+"""Command-line entry point: load the config, restore the checkpoint and run the task loop."""
 
 from __future__ import annotations
 
@@ -10,116 +7,15 @@ import signal
 from pathlib import Path
 
 from .checkpoint import CheckpointStore
-from .claude_runner import SubprocessClaudeRunner, make_runner, report_session
+from .claude_runner import make_runner, report_session
 from .cli import apply_cli_overrides, parse_args
-from .codex_runner import (
-    SessionState,
-    build_codex_command,
-    load_mock_responses,
-    make_codex_runner,
-    run_codex,
-    run_codex_mock,
-)
+from .codex_runner import SessionState
+from .common import StopController
+from .config import BACKENDS, load_config
 from .event_log import EventLogger
-from .guardrails import audit_commit_scope
-from .common import CodetteError, StopAfterTurn, StopController
-from .config import (
-    BACKENDS,
-    AgentConfig,
-    AppConfig,
-    BehaviorConfig,
-    CheckpointConfig,
-    ClaudeConfig,
-    CodexConfig,
-    EventLogConfig,
-    PromptConfig,
-    SeriesConfig,
-    UiConfig,
-    load_config,
-)
 from .provider_selection import ProviderSelector
-from .parsing import (
-    format_prompt,
-    normalize_single_token,
-    parse_codex_json_output,
-    parse_final_message_from_json_output,
-    parse_final_message_from_text_output,
-    parse_session_id_from_text_output,
-)
-from .task_engine import (
-    derive_task_id as _derive_task_id,
-    load_loop_state,
-    process_task as _process_task,
-    run_loop,
-)
+from .task_engine import load_loop_state, run_loop
 from .ui import configure_ui, err, out, resolve_ui_config
-
-__all__ = [
-    "AppConfig",
-    "BehaviorConfig",
-    "BurnDownError",
-    "CodetteError",
-    "CheckpointConfig",
-    "ClaudeConfig",
-    "CodexConfig",
-    "EventLogConfig",
-    "PromptConfig",
-    "SeriesConfig",
-    "UiConfig",
-    "SessionState",
-    "StopAfterTurn",
-    "StopController",
-    "apply_cli_overrides",
-    "audit_commit_scope",
-    "build_codex_command",
-    "derive_task_id",
-    "format_prompt",
-    "load_config",
-    "load_mock_responses",
-    "main",
-    "make_codex_runner",
-    "make_runner",
-    "normalize_single_token",
-    "parse_args",
-    "parse_codex_json_output",
-    "parse_final_message_from_json_output",
-    "parse_final_message_from_text_output",
-    "parse_session_id_from_text_output",
-    "process_task",
-    "run_codex",
-    "run_codex_mock",
-    "run_loop",
-]
-
-# Backward-compatible alias for older imports.
-BurnDownError = CodetteError
-
-
-class _LegacyFunctionRunner:
-    def run(
-        self,
-        codex: AgentConfig,
-        work_dir: Path,
-        prompt: str,
-        state: SessionState,
-        stop_controller: StopController,
-        verbose: bool,
-    ) -> str:
-        if isinstance(codex, ClaudeConfig):
-            return SubprocessClaudeRunner().run(codex, work_dir, prompt, state, stop_controller, verbose)
-        return run_codex(codex, work_dir, prompt, state, stop_controller, verbose)
-
-
-def derive_task_id(
-    cfg: AppConfig, work_dir: Path, state: SessionState, stop_controller: StopController, verbose: bool
-) -> str | None:
-    return _derive_task_id(cfg, work_dir, state, stop_controller, verbose, _LegacyFunctionRunner())
-
-
-def process_task(
-    cfg: AppConfig, work_dir: Path, task_id: str, state: SessionState, stop_controller: StopController, verbose: bool
-) -> None:
-    _process_task(cfg, work_dir, task_id, state, stop_controller, verbose, _LegacyFunctionRunner())
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -85,7 +85,7 @@ Common options:
 
 | Path | Contents |
 | --- | --- |
-| `src/codette/burn_down.py` | `main()`, the `codette` entry point: loads config, picks a runner, restores the checkpoint, runs the loop |
+| `src/codette/main.py` | `main()`, the `codette` entry point: loads config, picks a runner, restores the checkpoint, runs the loop |
 | `src/codette/cli.py` | Argument parsing and CLI overrides |
 | `src/codette/config.py` | TOML config models, loading and validation |
 | `src/codette/task_engine.py` | The task loop |
@@ -97,12 +97,11 @@ Common options:
 | `src/codette/model_families.py` | Model families across Codex and Claude, and resolving a family to its latest model |
 | `src/codette/model_availability.py` | Which model requests no account can run, and the note added to task selection |
 | `src/codette/checkpoint.py`, `event_log.py` | Checkpoint file and event log |
-| `src/codette/parsing.py`, `tracker.py`, `guardrails.py` | Reply parsing, TODO/DONE parsing, commit-scope checks |
+| `src/codette/parsing.py`, `tracker.py`, `guardrails.py` | Reply parsing, TODO.md task lines for the no-tests hint, commit-scope checks |
 | `src/codette/ui.py` | Terminal output |
 | `src/codette/quality_gates.py` | Lint, type-check and test runner used by CI |
 | `tests/` | Unit and integration tests, including runs against temporary Git repositories |
 | `run.bash` | Launcher that bootstraps `.venv` and runs `codette` |
-| `burn_down.py` | Legacy wrapper that runs Codette from a checkout without installing |
 | `assets/icons/` | Icons |
 
 ## Development

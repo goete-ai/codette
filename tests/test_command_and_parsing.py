@@ -6,9 +6,8 @@ import unittest
 from test_support import make_config
 
 from codette.parsing import answer_text, answer_token
-from codette.burn_down import (
-    SessionState,
-    build_codex_command,
+from codette.codex_runner import SessionState, build_codex_command
+from codette.parsing import (
     normalize_single_token,
     parse_codex_json_output,
     parse_final_message_from_json_output,

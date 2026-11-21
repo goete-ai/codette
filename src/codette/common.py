@@ -13,8 +13,6 @@ class CodetteError(RuntimeError):
     pass
 
 
-# Backward-compatible alias for older integrations/tests.
-BurnDownError = CodetteError
 
 
 class StopAfterTurn(RuntimeError):

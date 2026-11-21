@@ -8,7 +8,8 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from codette.burn_down import BurnDownError, main
+from codette.common import CodetteError
+from codette.main import main
 from codette.checkpoint import CheckpointStore, PersistedRunState
 
 
@@ -54,7 +55,7 @@ class CheckpointResumeTests(unittest.TestCase):
             state_path = Path(td) / "checkpoint.json"
             state_path.write_text("{invalid")
             store = CheckpointStore(state_path)
-            with self.assertRaises(BurnDownError):
+            with self.assertRaises(CodetteError):
                 store.load()
 
     def test_main_resumes_from_checkpoint_after_interruption(self) -> None:
@@ -69,7 +70,7 @@ class CheckpointResumeTests(unittest.TestCase):
             responses_path.write_text(json.dumps(["TASK-1", "started", "n"]))
             log_path = root / "mock-log.jsonl"
             checkpoint_path = root / "state" / "checkpoint.json"
-            config_path = root / "burn_down.toml"
+            config_path = root / "codette.toml"
             config_path.write_text(
                 textwrap.dedent(
                     f"""

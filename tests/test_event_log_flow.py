@@ -8,7 +8,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
-from codette.burn_down import main
+from codette.main import main
 
 
 class EventLogFlowTests(unittest.TestCase):
@@ -25,7 +25,7 @@ class EventLogFlowTests(unittest.TestCase):
                 json.dumps(["TASK-1", "started", "n", "kept", "y", "moved", "committed", "no_task"])
             )
             event_log_path = root / "events.jsonl"
-            config_path = root / "burn_down.toml"
+            config_path = root / "codette.toml"
             config_path.write_text(
                 textwrap.dedent(
                     f"""
@@ -91,7 +91,7 @@ class EventLogFlowTests(unittest.TestCase):
             responses_path = root / "responses.json"
             responses_path.write_text(json.dumps(["TASK-1"]))
             event_log_path = root / "events.jsonl"
-            config_path = root / "burn_down.toml"
+            config_path = root / "codette.toml"
             config_path.write_text(
                 textwrap.dedent(
                     f"""

@@ -8,7 +8,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from codette.burn_down import (  # noqa: E402
+from codette.config import (  # noqa: E402
     AppConfig,
     BehaviorConfig,
     CheckpointConfig,

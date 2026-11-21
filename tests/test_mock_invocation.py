@@ -8,8 +8,12 @@ from unittest.mock import patch
 
 from test_support import make_config
 
-from codette.burn_down import BurnDownError, SessionState, StopController, run_codex
-from codette.codex_runner import MockCodexRunner, SubprocessCodexRunner, make_codex_runner
+from codette.codex_runner import MockCodexRunner, SessionState, SubprocessCodexRunner, make_codex_runner
+from codette.common import CodetteError, StopController
+
+
+def run_codex(codex, work_dir, prompt, state, stop_controller, verbose):
+    return make_codex_runner(codex).run(codex, work_dir, prompt, state, stop_controller, verbose)
 
 
 class MockInvocationTests(unittest.TestCase):
@@ -49,7 +53,7 @@ class MockInvocationTests(unittest.TestCase):
 
             one = run_codex(cfg.codex, Path(td), "p1", state, StopController(), verbose=False)
             self.assertEqual(one, "only-one")
-            with self.assertRaises(BurnDownError):
+            with self.assertRaises(CodetteError):
                 run_codex(cfg.codex, Path(td), "p2", state, StopController(), verbose=False)
 
     def test_mock_exhaustion_reuses_last_when_not_strict(self) -> None:

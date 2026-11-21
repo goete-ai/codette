@@ -11,9 +11,8 @@ from test_support import make_config
 
 from codette.checkpoint import CheckpointStore
 from codette.codex_runner import SessionState
-from codette.common import BurnDownError
 from codette.common import StopController
-from codette.task_engine import LoopState, derive_task_id, process_task, run_loop
+from codette.task_engine import LoopState, run_loop
 
 
 class SequenceRunner:
@@ -29,85 +28,6 @@ class SequenceRunner:
 
 
 class TaskEngineModuleTests(unittest.TestCase):
-    def test_derive_task_id_uses_runner_contract(self) -> None:
-        cfg = make_config()
-        runner = SequenceRunner(["TASK-10"])
-        task_id = derive_task_id(cfg, Path("."), SessionState(), StopController(), False, runner)
-        self.assertEqual(task_id, "TASK-10")
-        self.assertEqual(runner.prompts, ["derive"])
-
-    def test_process_task_uses_runner_contract(self) -> None:
-        cfg = make_config()
-        runner = SequenceRunner(["started", "n", "continued", "y", "moved", "committed"])
-        process_task(cfg, Path("."), "TASK-2", SessionState(), StopController(), False, runner)
-        self.assertEqual(
-            runner.prompts,
-            [
-                "initial TASK-2",
-                "is_done TASK-2",
-                "keep_going TASK-2",
-                "is_done TASK-2",
-                "move_to_done TASK-2",
-                "commit TASK-2",
-            ],
-        )
-
-    def test_process_task_uses_no_test_initial_when_prompt_says_no(self) -> None:
-        cfg = make_config(prompts={"requires_tests": "requires_tests {task_id}", "initial_no_tests": "initial_no_tests {task_id}"})
-        runner = SequenceRunner(["n", "started", "y", "moved", "committed"])
-        with tempfile.TemporaryDirectory() as td:
-            work_dir = Path(td)
-            (work_dir / "TODO.md").write_text("# TODO\n- [ ] TASK-2: should not add tests for this task\n")
-            (work_dir / "DONE.md").write_text("# Done\n")
-            process_task(cfg, work_dir, "TASK-2", SessionState(), StopController(), False, runner)
-
-        self.assertEqual(
-            runner.prompts,
-            [
-                "requires_tests TASK-2",
-                "initial_no_tests TASK-2",
-                "is_done TASK-2",
-                "move_to_done TASK-2",
-                "commit TASK-2",
-            ],
-        )
-
-    def test_process_task_uses_standard_initial_when_prompt_says_yes(self) -> None:
-        cfg = make_config(prompts={"requires_tests": "requires_tests {task_id}", "initial_no_tests": "initial_no_tests {task_id}"})
-        runner = SequenceRunner(["y", "started", "y", "moved", "committed"])
-        with tempfile.TemporaryDirectory() as td:
-            work_dir = Path(td)
-            (work_dir / "TODO.md").write_text("# TODO\n- [ ] TASK-2: do not run tests unless needed\n")
-            (work_dir / "DONE.md").write_text("# Done\n")
-            process_task(cfg, work_dir, "TASK-2", SessionState(), StopController(), False, runner)
-
-        self.assertEqual(
-            runner.prompts,
-            [
-                "requires_tests TASK-2",
-                "initial TASK-2",
-                "is_done TASK-2",
-                "move_to_done TASK-2",
-                "commit TASK-2",
-            ],
-        )
-
-    def test_process_task_raises_on_unexpected_requires_tests_answer(self) -> None:
-        cfg = make_config(prompts={"requires_tests": "requires_tests {task_id}", "initial_no_tests": "initial_no_tests {task_id}"})
-        runner = SequenceRunner(["maybe"])
-        with tempfile.TemporaryDirectory() as td:
-            work_dir = Path(td)
-            (work_dir / "TODO.md").write_text("# TODO\n- [ ] TASK-9: no tests for this change\n")
-            (work_dir / "DONE.md").write_text("# Done\n")
-            with self.assertRaises(BurnDownError):
-                process_task(cfg, work_dir, "TASK-9", SessionState(), StopController(), False, runner)
-
-    def test_process_task_raises_on_unexpected_done_value(self) -> None:
-        cfg = make_config()
-        runner = SequenceRunner(["started", "maybe"])
-        with self.assertRaises(BurnDownError):
-            process_task(cfg, Path("."), "TASK-X", SessionState(), StopController(), False, runner)
-
     def test_run_loop_stops_when_no_task(self) -> None:
         cfg = make_config()
         runner = SequenceRunner(["no_task"])

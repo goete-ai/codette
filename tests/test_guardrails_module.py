@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from codette.common import BurnDownError
+from codette.common import CodetteError
 from codette.guardrails import audit_commit_scope, enforce_commit_scope
 
 
@@ -59,7 +59,7 @@ class GuardrailsModuleTests(unittest.TestCase):
             (outside_dir / "outside.txt").write_text("outside\n")
             subprocess.run(["git", "add", "outside/outside.txt"], cwd=str(root), check=True)
 
-            with self.assertRaises(BurnDownError):
+            with self.assertRaises(CodetteError):
                 enforce_commit_scope(work_dir)
 
 

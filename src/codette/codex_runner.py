@@ -437,10 +437,6 @@ def _run_codex_mock_once(codex: CodexConfig, prompt: str, state: SessionState, v
     return response
 
 
-def run_codex_mock(codex: CodexConfig, prompt: str, state: SessionState, verbose: bool) -> str:
-    return _run_codex_mock_once(codex, prompt, state, verbose)
-
-
 class MockCodexRunner:
     def __init__(self, mock_config: CodexConfig | None = None) -> None:
         # Mock settings live in [codex]; binding them here lets mock mode
@@ -1299,13 +1295,3 @@ def make_codex_runner(codex: CodexConfig) -> CodexRunner:
         return MockCodexRunner()
     return SubprocessCodexRunner()
 
-
-def run_codex(
-    codex: CodexConfig,
-    work_dir: Path,
-    prompt: str,
-    state: SessionState,
-    stop_controller: StopController,
-    verbose: bool,
-) -> str:
-    return make_codex_runner(codex).run(codex, work_dir, prompt, state, stop_controller, verbose)

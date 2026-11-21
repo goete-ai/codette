@@ -18,7 +18,7 @@ from test_support import make_config
 
 from codette.account_selection import AccountResolution
 from codette.checkpoint import CheckpointStore, PersistedRunState
-from codette.burn_down import main
+from codette.main import main
 from codette.claude_runner import SubprocessClaudeRunner, agent_resume_command, interactive_resume_args
 from codette.codex_runner import ProviderExhaustedError, SessionState, SubprocessCodexRunner
 from codette.common import CodetteError, StopController
@@ -300,7 +300,7 @@ class ExitReportTests(unittest.TestCase):
             ))
             stdout = io.StringIO()
             with (
-                patch("codette.burn_down.run_loop", side_effect=run_loop),
+                patch("codette.main.run_loop", side_effect=run_loop),
                 redirect_stdout(stdout),
                 redirect_stderr(io.StringIO()),
             ):

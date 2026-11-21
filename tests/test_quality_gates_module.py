@@ -6,7 +6,7 @@ import unittest
 from contextlib import redirect_stderr
 from unittest.mock import patch
 
-from codette.common import BurnDownError
+from codette.common import CodetteError
 from codette.quality_gates import (
     QualityGateConfig,
     build_commands,
@@ -28,11 +28,11 @@ class QualityGatesModuleTests(unittest.TestCase):
         self.assertEqual(parse_coverage_min("99.5"), 99.5)
 
     def test_parse_coverage_min_rejects_invalid_values(self) -> None:
-        with self.assertRaises(BurnDownError):
+        with self.assertRaises(CodetteError):
             parse_coverage_min("-1")
-        with self.assertRaises(BurnDownError):
+        with self.assertRaises(CodetteError):
             parse_coverage_min("101")
-        with self.assertRaises(BurnDownError):
+        with self.assertRaises(CodetteError):
             parse_coverage_min("not-a-number")
 
     def test_build_commands_without_coverage_uses_unittest(self) -> None:
