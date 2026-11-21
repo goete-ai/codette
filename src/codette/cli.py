@@ -117,11 +117,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Disable checkpoint persistence for this run",
     )
     parser.add_argument(
-        "--tracker-backup",
-        action="store_true",
-        help="Enable local TODO/DONE parser backup checks and reconciliation",
-    )
-    parser.add_argument(
         "--event-log-file",
         default=None,
         help="Write structured per-turn events to this JSONL file (overrides [event_log].file)",
@@ -135,11 +130,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--verbose",
         action="store_true",
         help="Print codex prompts and command lines for debugging",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Run preflight/audit checks without invoking codex or modifying files",
     )
     parser.add_argument(
         "--ui-color",

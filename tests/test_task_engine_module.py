@@ -165,41 +165,6 @@ class TaskEngineModuleTests(unittest.TestCase):
                 ("derive_task_id", None, 0, 0),
             )
 
-    def test_run_loop_falls_back_to_local_task_when_codex_reports_no_task(self) -> None:
-        cfg = make_config()
-        runner = SequenceRunner(["no_task", "started", "y", "moved", "committed"])
-
-        with tempfile.TemporaryDirectory() as td:
-            work_dir = Path(td)
-            (work_dir / "TODO.md").write_text("# TODO\n- [ ] TASK-1: demo\n")
-            (work_dir / "DONE.md").write_text("# Done\n")
-
-            out = io.StringIO()
-            with redirect_stdout(out):
-                rc = run_loop(
-                    cfg,
-                    work_dir,
-                    SessionState(),
-                    StopController(),
-                    runner,
-                    max_tasks=1,
-                    verbose=False,
-                    tracker_backup=False,
-                )
-
-            self.assertEqual(rc, 0)
-            self.assertEqual(
-                runner.prompts,
-                [
-                    "derive",
-                    "initial TASK-1",
-                    "is_done TASK-1",
-                    "move_to_done TASK-1",
-                    "commit TASK-1",
-                ],
-            )
-            self.assertIn("Completed task: TASK-1", out.getvalue())
-
     def test_run_loop_uses_no_test_initial_when_task_requests_no_tests(self) -> None:
         cfg = make_config(prompts={"requires_tests": "requires_tests {task_id}", "initial_no_tests": "initial_no_tests {task_id}"})
         runner = SequenceRunner(["TASK-1", "n", "started", "y", "moved", "committed"])
@@ -264,33 +229,6 @@ class TaskEngineModuleTests(unittest.TestCase):
         self.assertIn("Task selection did not return a task ID", err.call_args.args[0])
         assert persisted is not None
         self.assertEqual((persisted.phase, persisted.current_task_id), ("derive_task_id", None))
-
-    def test_run_loop_tracker_backup_overrides_derive_and_reconciles_move(self) -> None:
-        cfg = make_config()
-        runner = SequenceRunner(["BAD-TASK", "started", "y", "moved", "committed"])
-        with tempfile.TemporaryDirectory() as td:
-            work_dir = Path(td)
-            (work_dir / "TODO.md").write_text("# TODO\n- [ ] TASK-1: demo\n")
-            (work_dir / "DONE.md").write_text("# Done\n")
-
-            out = io.StringIO()
-            with redirect_stdout(out):
-                rc = run_loop(
-                    cfg,
-                    work_dir,
-                    SessionState(),
-                    StopController(),
-                    runner,
-                    max_tasks=1,
-                    verbose=False,
-                    tracker_backup=True,
-                )
-
-            self.assertEqual(rc, 0)
-            self.assertIn("initial TASK-1", runner.prompts)
-            self.assertNotIn("initial BAD-TASK", runner.prompts)
-            self.assertNotIn("TASK-1", (work_dir / "TODO.md").read_text())
-            self.assertIn("TASK-1", (work_dir / "DONE.md").read_text())
 
     def test_run_loop_runs_series_prompt_until_series_done(self) -> None:
         cfg = make_config(series={"enabled": True})

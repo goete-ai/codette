@@ -1,6 +1,6 @@
 # Codette Getting Started Guide
 
-This guide gets a first Codette run working in one pass, including a safe dry-run, a real run, and verification steps.
+This guide gets a first Codette run working in one pass, including a real run and verification steps.
 
 ## Prerequisites
 
@@ -35,19 +35,13 @@ cat >/tmp/codette-work/DONE.md <<'EOF'
 EOF
 ```
 
-3. Run a preflight audit first (no Codex calls, no file mutations).
-
-```bash
-./run.bash --config codette.toml --work-dir /tmp/codette-work --dry-run
-```
-
-4. Run one real task turn.
+3. Run one real task turn.
 
 ```bash
 ./run.bash --config codette.toml --work-dir /tmp/codette-work --max-tasks 1
 ```
 
-5. Review outputs and state files in the work directory.
+4. Review outputs and state files in the work directory.
 
 - `.codette_checkpoint.json` for resumable run state.
 - `.codette_events.jsonl` for structured turn/event telemetry.
@@ -77,7 +71,7 @@ docker run --rm -v "$PWD":/work -w /work python:3.11 bash -lc "pip install -e .[
 ### `no_task` while TODO still has tasks
 
 - Confirm `TODO.md` task ID format is explicit and consistent (for example `CODETTE-123` or `TASK-1`).
-- Use `--tracker-backup` to enable local parser reconciliation safeguards.
+- Check that the `derive_task_id` prompt tells the agent how to find the next task.
 
 ### Commit blocked by scope guardrail
 

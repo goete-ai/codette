@@ -80,7 +80,7 @@ def assert_between_runs(test, checkpoint_path):
     return ckpt
 
 class TempRepoIntegrationFlowTests(unittest.TestCase):
-    def test_end_to_end_with_tracker_backup_in_temp_git_repo(self) -> None:
+    def test_end_to_end_in_temp_git_repo(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             work_dir = root / "work"
@@ -93,7 +93,7 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
             subprocess.run(["git", "add", "work/in_scope.txt"], cwd=str(root), check=True)
 
             responses_path = root / "responses.json"
-            responses_path.write_text(json.dumps(["WRONG-ID", "started", "y", "moved", "committed"]))
+            responses_path.write_text(json.dumps(["TASK-1", "started", "y", "moved", "committed"]))
             log_path = root / "mock-log.jsonl"
             checkpoint_path = root / "state" / "checkpoint.json"
             event_log_path = root / "state" / "events.jsonl"
@@ -114,7 +114,6 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
                         str(config_path),
                         "--work-dir",
                         str(work_dir),
-                        "--tracker-backup",
                         "--max-tasks",
                         "1",
                     ]
@@ -141,11 +140,6 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
             self.assertEqual([e["prompt_type"] for e in events], ["derive_task_id", "initial", "is_done", "move_to_done", "commit"])
             self.assertTrue(all(e["exit_status"] == "ok" for e in events))
 
-            todo_text = (work_dir / "TODO.md").read_text()
-            done_text = (work_dir / "DONE.md").read_text()
-            self.assertNotIn("TASK-1", todo_text)
-            self.assertIn("TASK-2", todo_text)
-            self.assertIn("- TASK-1: first", done_text)
 
     def test_single_todo_is_completed_moved_and_loop_stops_on_no_task(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -181,7 +175,6 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
                         str(config_path),
                         "--work-dir",
                         str(work_dir),
-                        "--tracker-backup",
                     ]
                 )
 
@@ -211,10 +204,6 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
                 ["derive_task_id", "initial", "is_done", "move_to_done", "commit", "derive_task_id"],
             )
 
-            todo_text = (work_dir / "TODO.md").read_text()
-            done_text = (work_dir / "DONE.md").read_text()
-            self.assertNotIn("TASK-1", todo_text)
-            self.assertIn("- TASK-1: create a new text file named foo", done_text)
 
     def test_commit_scope_guardrail_blocks_out_of_scope_staged_files(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -287,7 +276,6 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
                         str(config_path),
                         "--work-dir",
                         str(work_dir),
-                        "--tracker-backup",
                         "--max-tasks",
                         "1",
                     ]
@@ -322,7 +310,6 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
                         str(config_path),
                         "--work-dir",
                         str(work_dir),
-                        "--tracker-backup",
                         "--max-tasks",
                         "1",
                     ]
@@ -331,8 +318,6 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
             self.assertEqual(second_rc, 0)
             assert_between_runs(self, checkpoint_path)
             self.assertIn("Completed task: TASK-1", second_stdout.getvalue())
-            self.assertNotIn("TASK-1", (work_dir / "TODO.md").read_text())
-            self.assertIn("TASK-1", (work_dir / "DONE.md").read_text())
 
             prompts = [json.loads(line)["prompt"] for line in log_path.read_text().splitlines() if line.strip()]
             self.assertEqual(
@@ -376,7 +361,7 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
             )
 
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                first_rc = main(["--config", str(config_path), "--work-dir", str(work_dir), "--tracker-backup"])
+                first_rc = main(["--config", str(config_path), "--work-dir", str(work_dir)])
             self.assertEqual(first_rc, 1)
             ckpt = json.loads(checkpoint_path.read_text())
             self.assertEqual(ckpt["phase"], "commit")
@@ -389,7 +374,7 @@ class TempRepoIntegrationFlowTests(unittest.TestCase):
             second_stdout = io.StringIO()
             second_stderr = io.StringIO()
             with redirect_stdout(second_stdout), redirect_stderr(second_stderr):
-                second_rc = main(["--config", str(config_path), "--work-dir", str(work_dir), "--tracker-backup"])
+                second_rc = main(["--config", str(config_path), "--work-dir", str(work_dir)])
 
             self.assertEqual(second_rc, 1)
             self.assertIn("staged files outside --work-dir", second_stderr.getvalue())

@@ -48,12 +48,10 @@ from .parsing import (
 )
 from .task_engine import (
     derive_task_id as _derive_task_id,
-    ensure_baseline_files,
     load_loop_state,
     process_task as _process_task,
     run_loop,
 )
-from .tracker import parse_tracker_snapshot
 from .ui import configure_ui, err, out, resolve_ui_config
 
 __all__ = [
@@ -134,10 +132,6 @@ def main(argv: list[str] | None = None) -> int:
     configure_ui(active_ui)
     if active_ui.transcript_enabled and active_ui.transcript_file is not None:
         out(f"UI transcript: {active_ui.transcript_file}", level="muted")
-    ensure_baseline_files(work_dir)
-
-    if args.dry_run:
-        return _run_dry_run_audit(work_dir, max_tasks=args.max_tasks)
 
     checkpoint_path: Path | None = None
     if cfg.checkpoint.enabled:
@@ -200,7 +194,6 @@ def main(argv: list[str] | None = None) -> int:
             verbose=args.verbose,
             loop_state=loop_state,
             checkpoint_store=checkpoint_store,
-            tracker_backup=args.tracker_backup,
             event_logger=event_logger,
             commit_scope_guardrail=True,
         )
@@ -209,35 +202,6 @@ def main(argv: list[str] | None = None) -> int:
         return 130
     finally:
         report_session(cfg, state, work_dir)
-
-def _run_dry_run_audit(work_dir: Path, *, max_tasks: int) -> int:
-    out("Dry-run mode: no codex turns will be executed and no files will be modified.", level="muted")
-
-    snapshot = parse_tracker_snapshot(work_dir / "TODO.md", work_dir / "DONE.md")
-    todo_ids = [occ.task_id for occ in snapshot.todo]
-    if max_tasks > 0:
-        todo_ids = todo_ids[:max_tasks]
-
-    if todo_ids:
-        out(f"Dry-run planned tasks ({len(todo_ids)}): {', '.join(todo_ids)}")
-    else:
-        out("Dry-run planned tasks: none", level="muted")
-
-    audit = audit_commit_scope(work_dir)
-    if not audit.in_git_repo:
-        out("Commit-scope preflight: --work-dir is not inside a git repository.", level="warning")
-        return 0
-
-    out(
-        "Commit-scope preflight: "
-        f"staged_files={len(audit.staged_paths)} out_of_scope={len(audit.out_of_scope_paths)}"
-    )
-    if audit.out_of_scope_paths:
-        out("Out-of-scope staged files:", level="warning")
-        for path in sorted(audit.out_of_scope_paths):
-            out(f"- {path}", level="warning")
-        return 1
-    return 0
 
 
 if __name__ == "__main__":

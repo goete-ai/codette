@@ -57,12 +57,6 @@ Event log override examples:
 ./run.bash --work-dir path/to/subdir --no-event-log
 ```
 
-Preflight audit only (no codex calls, no edits):
-
-```bash
-./run.bash --work-dir path/to/subdir --dry-run
-```
-
 Session override example:
 
 ```bash
@@ -91,16 +85,8 @@ Mocked invocation example (no real Codex/API calls):
 ./run.bash --work-dir path/to/subdir --mock-responses-file tests/fixtures/mock_responses.json
 ```
 
-Enable tracker backup parsing/reconciliation:
-
-```bash
-./run.bash --work-dir path/to/subdir --tracker-backup
-```
-
 ## Notes
 
-- `TODO.md` must exist in `--work-dir`.
-- If `DONE.md` is missing, the script creates it.
 - The script reads Codex's final response via `--output-last-message`, so both JSON and text output modes work.
 - UI transcript output defaults to `<work-dir>/.codette_ui.log` and captures codette status lines plus final assistant messages by default.
 - Set `ui.transcript_capture_mode = "full"` to retain streamed assistant updates in addition to final messages.
@@ -143,8 +129,5 @@ Enable tracker backup parsing/reconciliation:
 - Checkpointing is enabled by default and stores progress in `<work-dir>/.codette_checkpoint.json` unless overridden. A finished run keeps the checkpoint, reset to task selection with the run's counts cleared, so the next run continues the same agent session (and account) instead of starting a new one. Delete the file or pass `--no-checkpoint` to start fresh.
 - Event logging is enabled by default and writes JSONL to `<work-dir>/.codette_events.jsonl` unless overridden.
 - Event schema includes: prompt type, task id, codex command mode, response classification, elapsed time, and exit status for each turn.
-- `--tracker-backup` enables local TODO/DONE parser safeguards (explicit task-id matching and duplicate detection).
-- Tracker backup can reconcile `move_to_done` drift by updating `TODO.md`/`DONE.md` locally when Codex output does not.
 - Commit-scope guardrails verify staged files are under `--work-dir` before commit prompts.
-- `--dry-run` performs safe preflight audits (including commit-scope checks) without invoking Codex or mutating files.
 - CI workflow wiring is defined in `.github/workflows/ci.yml` and runs `ruff`, `mypy`, and tests via `python -m codette.quality_gates` using the `.[dev]` extra.

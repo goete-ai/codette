@@ -49,7 +49,6 @@ Requirements: Python 3.11+, Git, and the `codex` or `claude` CLI, logged in.
 
 ```bash
 cp codette.toml.example codette.toml          # then review the prompts and [codex]/[claude] tables
-./run.bash --config codette.toml --work-dir path/to/project --dry-run       # preflight checks only
 ./run.bash --config codette.toml --work-dir path/to/project --max-tasks 1
 ```
 
@@ -64,7 +63,6 @@ Common options:
 | --- | --- |
 | `--backend codex\|claude` | Agent to drive (default from config, else `codex`) |
 | `--max-tasks N` | Stop after N tasks |
-| `--dry-run` | Run preflight audits without calling the agent or changing files |
 | `--session-id ID` | Resume a specific agent session |
 | `--reasoning-effort LEVEL` | Override the model's reasoning effort |
 | `--account-name NAME` / `--best-account` | Use a named managed account, or the one with the most capacity |

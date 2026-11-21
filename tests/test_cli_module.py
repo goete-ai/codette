@@ -17,8 +17,6 @@ class CliModuleTests(unittest.TestCase):
         self.assertFalse(args.no_checkpoint)
         self.assertIsNone(args.event_log_file)
         self.assertFalse(args.no_event_log)
-        self.assertFalse(args.dry_run)
-        self.assertFalse(args.tracker_backup)
         self.assertFalse(args.verbose)
         self.assertIsNone(args.account_name)
         self.assertFalse(args.best_account)
@@ -80,10 +78,6 @@ class CliModuleTests(unittest.TestCase):
         args = parse_args(["--no-checkpoint"])
         apply_cli_overrides(cfg, args)
         self.assertFalse(cfg.checkpoint.enabled)
-
-    def test_parse_args_tracker_backup_flag(self) -> None:
-        args = parse_args(["--tracker-backup"])
-        self.assertTrue(args.tracker_backup)
 
     def test_account_selection_flags_update_codex_config(self) -> None:
         cfg = make_config()

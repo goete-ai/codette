@@ -24,7 +24,6 @@ class GettingStartedDocTests(unittest.TestCase):
         self.assertIn("## 10-Minute Quickstart", text)
         self.assertIn("cp codette.toml.example codette.toml", text)
         self.assertIn("chmod +x run.bash", text)
-        self.assertIn("--dry-run", text)
         self.assertIn("--max-tasks 1", text)
 
     def test_doc_covers_validation_commands(self) -> None:
@@ -38,7 +37,6 @@ class GettingStartedDocTests(unittest.TestCase):
         text = self._doc_text()
         self.assertIn("## Troubleshooting", text)
         self.assertIn("no_task", text)
-        self.assertIn("--tracker-backup", text)
         self.assertIn("scope guardrail", text)
 
     def test_doc_links_next_documents(self) -> None:

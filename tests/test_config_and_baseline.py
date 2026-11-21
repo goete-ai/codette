@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from codette.burn_down import BurnDownError, ensure_baseline_files, load_config
+from codette.burn_down import BurnDownError, load_config
 
 
 class ConfigAndBaselineTests(unittest.TestCase):
@@ -118,17 +118,6 @@ class ConfigAndBaselineTests(unittest.TestCase):
             )
             with self.assertRaises(BurnDownError):
                 load_config(cfg_path)
-
-    def test_ensure_baseline_files_creates_done_and_requires_todo(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            work_dir = Path(td)
-            (work_dir / "TODO.md").write_text("# TODO\n")
-            ensure_baseline_files(work_dir)
-            self.assertTrue((work_dir / "DONE.md").exists())
-
-        with tempfile.TemporaryDirectory() as td:
-            with self.assertRaises(BurnDownError):
-                ensure_baseline_files(Path(td))
 
     def test_load_config_rejects_invalid_ui_values(self) -> None:
         with tempfile.TemporaryDirectory() as td:

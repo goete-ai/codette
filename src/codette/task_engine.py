@@ -17,7 +17,7 @@ from .parsing import answer_text, answer_token, format_prompt
 from .refusal_fallback import run_turn
 from .model_availability import UnavailableRequest, exclude_arguments, selection_note, unavailable_requests
 from .queuetie import filtered_plan, task_config, task_needs_request, task_status, workable_blocker
-from .tracker import next_todo_task_id, parse_tracker_snapshot, reconcile_task_move
+from .tracker import todo_task_line
 from .ui import err, out
 
 
@@ -33,15 +33,7 @@ _NO_TEST_HINT_PATTERNS = (
 
 
 def _task_line_text(work_dir: Path, task_id: str) -> str | None:
-    todo_path = work_dir / "TODO.md"
-    done_path = work_dir / "DONE.md"
-    if not todo_path.exists() or not done_path.exists():
-        return None
-    snapshot = parse_tracker_snapshot(todo_path, done_path)
-    for occ in snapshot.todo:
-        if occ.task_id == task_id:
-            return occ.line_text
-    return None
+    return todo_task_line(work_dir / "TODO.md", task_id)
 
 
 def _task_has_no_test_hint(task_line: str | None) -> bool:
@@ -88,7 +80,6 @@ def process_task(
     stop_controller: StopController,
     verbose: bool,
     runner: CodexRunner,
-    tracker_backup: bool = False,
     commit_scope_guardrail: bool = True,
 ) -> None:
     cfg = task_config(cfg, work_dir, task_id)
@@ -172,8 +163,6 @@ def process_task(
         stop_controller,
         verbose,
     )
-    if tracker_backup:
-        reconcile_task_move(work_dir / "TODO.md", work_dir / "DONE.md", task_id)
     if commit_scope_guardrail:
         enforce_commit_scope(work_dir)
     runner.run(
@@ -184,15 +173,6 @@ def process_task(
         stop_controller,
         verbose,
     )
-
-
-def ensure_baseline_files(work_dir: Path) -> None:
-    todo = work_dir / "TODO.md"
-    done = work_dir / "DONE.md"
-    if not todo.exists():
-        raise CodetteError(f"Missing required file: {todo}")
-    if not done.exists():
-        done.write_text("# Done\n\n")
 
 
 @dataclass
@@ -568,7 +548,6 @@ def run_loop(
     verbose: bool,
     loop_state: LoopState | None = None,
     checkpoint_store: CheckpointStore | None = None,
-    tracker_backup: bool = False,
     event_logger: EventLogger | None = None,
     commit_scope_guardrail: bool = True,
 ) -> int:
@@ -634,35 +613,6 @@ def run_loop(
                     task_id = None
                 else:
                     task_id = answer_text(derive_response)
-
-                should_validate_initial_no_task = task_id is None and current.completed_tasks == 0
-                local_task_id: str | None = None
-                local_task_error: CodetteError | None = None
-                if tracker_backup or should_validate_initial_no_task:
-                    try:
-                        local_task_id = next_todo_task_id(work_dir / "TODO.md", work_dir / "DONE.md")
-                    except CodetteError as exc:
-                        local_task_error = exc
-
-                if tracker_backup:
-                    if local_task_error is not None:
-                        raise local_task_error
-                    if task_id != local_task_id:
-                        task_id = local_task_id
-                elif should_validate_initial_no_task and local_task_id is not None:
-                    err(
-                        (
-                            f"Codex reported no_task but local TODO still has {local_task_id}; "
-                            "continuing with local task ID."
-                        ),
-                        level="warning",
-                    )
-                    task_id = local_task_id
-                elif should_validate_initial_no_task and local_task_error is not None and verbose:
-                    err(
-                        f"Could not verify local TODO state after no_task response: {local_task_error}",
-                        level="warning",
-                    )
 
                 if task_id is not None and (not task_id or any(char.isspace() for char in task_id)):
                     # Typically the agent explaining why it could not select a task; never start it as one.
@@ -1009,13 +959,6 @@ def run_loop(
                     loop_state=current,
                     event_logger=event_logger,
                 )
-                if tracker_backup:
-                    changed = reconcile_task_move(work_dir / "TODO.md", work_dir / "DONE.md", task_id)
-                    if verbose and changed:
-                        err(
-                            f"Tracker backup moved task {task_id} from TODO.md to DONE.md",
-                            level="muted",
-                        )
                 current.phase = PHASE_COMMIT
                 _save_checkpoint(checkpoint_store, current, state)
                 continue

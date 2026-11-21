@@ -95,11 +95,7 @@ none_values = ["", "none", "null", "no_task"]
 # 0 disables WIP commits. If > 0, asks codex for a WIP commit every N work turns
 # while a task is still incomplete.
 wip_commit_every_n_turns = 5
-# Use CLI `--dry-run` for preflight-only audits (no codex invocation, no file edits).
 # Commit-scope guardrails are always enforced before commit prompts.
-# Optional local tracker parsing backup is CLI-only:
-# pass `--tracker-backup` to enable explicit TODO/DONE task-id parsing,
-# duplicate detection, and local move reconciliation safeguards.
 
 [series]
 # Opt in to ask Codex after each completed TODO whether that item finished a series.
