@@ -8,7 +8,7 @@ from .config import BACKENDS, AppConfig
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Codette TODO.md items with codex exec or claude -p prompts configured in TOML.")
+    parser = argparse.ArgumentParser(description="Drive Codex or Claude Code through a task list with prompts configured in TOML.")
     parser.add_argument(
         "--config",
         default="codette.toml",
@@ -17,7 +17,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--work-dir",
         default=".",
-        help="Monorepo subdirectory where Codex should operate (default: current directory)",
+        help="Directory the agent works in (default: current directory)",
     )
     parser.add_argument(
         "--max-tasks",

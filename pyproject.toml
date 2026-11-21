@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "codette"
 version = "0.1.0"
-description = "Codette TODO task automation"
+description = "Drive Codex or Claude Code through a task list, one task at a time"
 readme = "README.md"
 requires-python = ">=3.11"
 
