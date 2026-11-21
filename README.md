@@ -118,3 +118,7 @@ python -m unittest discover -s tests              # tests only
 CI (`.github/workflows/ci.yml`) runs the quality gates. Tests use mocked agents and never call a real
 one. When you change behavior, update the matching document above and the comments in
 `codette.toml.example`.
+
+## License
+
+MIT; see [LICENSE](LICENSE).
